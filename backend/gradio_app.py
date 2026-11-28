@@ -12,11 +12,15 @@ import os
 os.environ["GRADIO_SSR_MODE"] = "False"
 
 import uuid
-import time
 import json
 import logging
-import inspect
 from typing import AsyncGenerator
+from contextlib import ExitStack, closing, contextmanager
+
+from fastapi import HTTPException, Request, UploadFile
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
 
 import gradio as gr
 import gradio_client.utils as _client_utils
@@ -65,25 +69,24 @@ from app.config import (
     get_settings,
     AI_PROVIDERS,
     PROVIDER_PRIORITY,
-    get_available_providers,
     get_embedding_fallback_chain,
     provider_has_credentials,
 )
-from app.services.pdf_processor import PDFProcessor
-from app.services.session_vector_registry import SessionVectorRegistry
-from app.services.llm_service import LLMService
-from app.services.usage_counters import increment_pdf_uploads, increment_chat_completions, read_counters
-from app.agents.pipeline import AgentPipeline
-from app.agents.base_agent import AgentResult
+from app.models import QuestionRequest
+from app.routes.upload import get_pdf_processor, get_vector_registry, upload_pdf
+from app.routes.chat import _stream_pipeline, get_llm_service, require_chat_turn
+from app.services.faiss_session_cleanup import prune_stale_session_indexes
+from app.services.body_limits import BodyLimitMiddleware
+from app.services.ip_rate_limit import check_ask_rate_limit, check_upload_rate_limit
+from app.services.request_limits import require_capacity
+from app.services.session_vector_registry import is_valid_session_id
+from app.services.usage_counters import read_counters
 
 logger = logging.getLogger(__name__)
 
 SERVER_BOOT_ID = str(uuid.uuid4())
 
 settings = get_settings()
-pdf_processor = PDFProcessor()
-vector_registry = SessionVectorRegistry(settings.max_vector_sessions)
-llm_service = LLMService()
 
 def build_model_choices() -> list[str]:
     choices = [settings.default_model]
@@ -97,95 +100,51 @@ def build_model_choices() -> list[str]:
 ALL_MODEL_CHOICES = build_model_choices()
 
 def ensure_session_id(session_id: str | None) -> str:
-    if not session_id or not isinstance(session_id, str) or len(session_id.strip()) < 10:
+    if not isinstance(session_id, str) or not is_valid_session_id(session_id):
         return str(uuid.uuid4())
     return session_id.strip()
 
-def upload_pdf_files(
+@contextmanager
+def gradio_operation(request, rate_limit):
+    http_request = getattr(request, "request", None)
+    if http_request is None:
+        http_request = Request({"type": "http", "headers": [], "client": ("unknown", 0)})
+    rate_limit(http_request)
+    with closing(require_capacity()) as capacity:
+        next(capacity)
+        yield
+
+
+async def upload_pdf_files(
     files: list[str] | None,
     session_id: str | None = None,
+    request: gr.Request = None,
 ) -> tuple[str, str, dict]:
     session_id = ensure_session_id(session_id)
-
-    if not files:
-        err_msg = "❌ No PDF files provided. Please select at least one PDF file."
-        return err_msg, session_id, {"status": "error", "message": "No files uploaded"}
-
-    if len(files) > MAX_PDF_FILES:
-        err_msg = f"Maximum {MAX_PDF_FILES} PDF document uploads allowed per session."
-        return err_msg, session_id, {"status": "error", "message": err_msg}
-
-    file_contents: list[tuple[str, bytes]] = []
-    total_bytes = 0
-
-    for file_item in files:
-        file_path = file_item if isinstance(file_item, str) else getattr(file_item, "name", str(file_item))
-        fname = os.path.basename(file_path)
-
-        if not fname.lower().endswith(".pdf"):
-            err_msg = f"❌ File '{fname}' is not a valid PDF document."
-            return err_msg, session_id, {"status": "error", "message": err_msg}
-
-        try:
-            with open(file_path, "rb") as f:
-                data = f.read()
-        except Exception as e:
-            err_msg = f"❌ Could not read file '{fname}': {str(e)}"
-            return err_msg, session_id, {"status": "error", "message": err_msg}
-
-        if len(data) > settings.max_file_size:
-            err_msg = f"❌ File '{fname}' exceeds the 50 MB size limit."
-            return err_msg, session_id, {"status": "error", "message": err_msg}
-
-        total_bytes += len(data)
-        file_contents.append((fname, data))
-
-    if total_bytes > settings.max_file_size:
-        total_mb = round(total_bytes / (1024 * 1024), 2)
-        err_msg = f"❌ Combined size of uploaded PDFs ({total_mb} MB) exceeds the 50 MB limit."
-        return err_msg, session_id, {"status": "error", "message": err_msg}
-
-    all_chunks = []
-    file_metas = []
-
-    for fname, data in file_contents:
-        try:
-            res = pdf_processor.process_uploaded_file(data, fname)
-            all_chunks.extend(res.chunks)
-            file_metas.append({
-                "file_name": fname,
-                "page_count": res.total_pages,
-                "chunks_created": res.total_chunks,
-            })
-        except Exception as e:
-            err_msg = f"❌ Error processing '{fname}': {str(e)}"
-            return err_msg, session_id, {"status": "error", "message": err_msg}
-
     try:
-        vector_service = vector_registry.get_or_create(session_id)
-        vector_service.create_from_documents(all_chunks)
-        increment_pdf_uploads()
-    except Exception as e:
-        err_msg = f"❌ Error indexing vector embeddings: {str(e)}"
-        return err_msg, session_id, {"status": "error", "message": err_msg}
+        with gradio_operation(request, check_upload_rate_limit), ExitStack() as opened:
+            if not files or len(files) > MAX_PDF_FILES:
+                raise HTTPException(400, f"Select between 1 and {MAX_PDF_FILES} PDF files.")
+            uploads = []
+            for file_item in files:
+                file_path = file_item if isinstance(file_item, str) else file_item.name
+                file = opened.enter_context(open(file_path, "rb"))
+                uploads.append(UploadFile(file=file, filename=os.path.basename(file_path)))
+            vector_service = await run_in_threadpool(get_vector_registry().get_or_create, session_id)
+            result = await upload_pdf(files=uploads, _=None,
+                                      pdf_processor=get_pdf_processor(), vector_service=vector_service)
+        return (
+            f"### Document processing complete\n{result.message}\n\nTotal chunks: {result.chunks_created}",
+            session_id,
+            {"status": "success", **result.model_dump(), "session_id": session_id},
+        )
+    except HTTPException as exc:
+        message = str(exc.detail)
+    except Exception:
+        logger.exception("Gradio document upload failed")
+        message = "Unable to process the documents. Please retry."
+    return message, session_id, {"status": "error", "message": message}
 
-    success_md = (
-        f"### ✅ Document Processing Complete!\n"
-        f"- **Files Processed**: {len(file_metas)}\n"
-        f"- **Total Chunks Created**: `{len(all_chunks)}`\n"
-        f"- **Session ID**: `{session_id}`\n\n"
-        f"You can now switch to the **💬 RAG Chat** tab and ask questions about your documents!"
-    )
-
-    result_meta = {
-        "status": "success",
-        "message": f"Successfully processed {len(file_metas)} document(s)",
-        "chunks_created": len(all_chunks),
-        "files": file_metas,
-        "session_id": session_id,
-    }
-
-    return success_md, session_id, result_meta
 
 async def stream_chat_response(
     question: str,
@@ -194,144 +153,86 @@ async def stream_chat_response(
     include_sources: bool,
     history: list[tuple[str, str]] | list[dict],
     session_id: str | None = None,
+    request: gr.Request = None,
 ) -> AsyncGenerator[tuple[list, str, str], None]:
     session_id = ensure_session_id(session_id)
-    q = (question or "").strip()
-
-    if not q:
-        yield history, "⚠️ Please enter a question.", session_id
-        return
-
-    vector_service = vector_registry.get_or_create(session_id)
-    if not vector_service.is_ready:
-        err_msg = "⚠️ No PDF document loaded for this session. Please upload a PDF first in the 📄 PDF Upload tab."
-        new_history = history + [(q, err_msg)] if isinstance(history, list) else history
-        yield new_history, err_msg, session_id
-        return
-
-    hybrid_mode = "hybrid" in knowledge_mode.lower()
-
-    if history is None:
-        history = []
-    
-    current_history = list(history)
-    current_history.append((q, ""))
-    
-    start_time = time.time()
-    yield current_history, "⏳ Initializing 7-Stage Agent Pipeline...", session_id
-
+    current_history = []
+    for item in list(history or [])[-100:]:
+        if isinstance(item, dict):
+            current_history.append(item)
+        elif isinstance(item, (tuple, list)) and len(item) == 2:
+            current_history.extend([{"role": "user", "content": item[0]},
+                                    {"role": "assistant", "content": item[1]}])
     try:
-        pipeline = AgentPipeline(vector_service, llm_service)
-        context = {
-            "question": q,
-            "model": model,
-            "include_sources": include_sources,
-            "hybrid_mode": hybrid_mode,
-            "retrieval_k": pipeline.retrieval_k,
-        }
-        results: list[AgentResult] = []
-        total_ms = 0.0
+        with gradio_operation(request, check_ask_rate_limit):
+            question_request = QuestionRequest(question=question, model=model,
+                                              include_sources=include_sources,
+                                              hybrid_mode="hybrid" in knowledge_mode.lower())
+            vector_service = await run_in_threadpool(get_vector_registry().get_or_create, session_id)
+            if not vector_service.is_ready:
+                raise HTTPException(400, "Upload PDF documents before asking a question.")
+            with closing(require_chat_turn(vector_service)) as turn:
+                next(turn)
+                llm_service = get_llm_service(vector_service)
+                current_history.extend([{"role": "user", "content": question_request.question},
+                                        {"role": "assistant", "content": ""}])
+                draft = ""
+                async for raw_event in _stream_pipeline(
+                    question_request.question, question_request.model, include_sources,
+                    question_request.hybrid_mode, vector_service, llm_service,
+                ):
+                    event_name, data_line = raw_event.strip().split("\n", 1)
+                    event = json.loads(data_line.removeprefix("data: "))
+                    kind = event_name.removeprefix("event: ")
+                    if kind == "token":
+                        draft += event.get("content", "")
+                        current_history[-1] = {"role": "assistant", "content": draft}
+                        yield current_history, "Draft answer — evidence verification pending", session_id
+                    elif kind == "status":
+                        if isinstance(event.get("verified_answer"), str):
+                            current_history[-1] = {"role": "assistant", "content": event["verified_answer"]}
+                        yield current_history, event.get("message", "Processing…"), session_id
+                    elif kind == "done":
+                        current_history[-1] = {"role": "assistant", "content": event["answer"]}
+                        yield current_history, "Answer complete", session_id
+                    elif kind == "error":
+                        yield current_history, event.get("message", "Unable to complete the answer."), session_id
+    except ValidationError:
+        yield current_history, "Enter a question of 1–2000 characters and a valid model selection.", session_id
+    except HTTPException as exc:
+        yield current_history, str(exc.detail), session_id
+    except Exception:
+        logger.exception("Gradio chat failed")
+        yield current_history, "Unable to complete the answer. Please retry.", session_id
 
-        yield current_history, "🔎 [Stage 1/7 Extractor] Retrieving relevant PDF chunks...", session_id
-        ok, chunks, ms, err = pipeline._step(pipeline.extractor, q, context, results)
-        total_ms += ms
-        if not ok:
-            err_text = f"❌ Extractor Agent error: {err}"
-            current_history[-1] = (q, err_text)
-            yield current_history, err_text, session_id
-            return
 
-        yield current_history, "📊 [Stage 2/7 Analyzer] Filtering duplicate and noisy chunks...", session_id
-        ok, filtered, ms, err = pipeline._step(pipeline.analyzer, chunks, context, results)
-        total_ms += ms
-        if not ok:
-            err_text = f"❌ Analyzer Agent error: {err}"
-            current_history[-1] = (q, err_text)
-            yield current_history, err_text, session_id
-            return
-
-        yield current_history, "🧹 [Stage 3/7 Preprocessor] Normalizing document text...", session_id
-        ok, cleaned, ms, err = pipeline._step(pipeline.preprocessor, filtered, context, results)
-        total_ms += ms
-        if not ok:
-            err_text = f"❌ Preprocessor Agent error: {err}"
-            current_history[-1] = (q, err_text)
-            yield current_history, err_text, session_id
-            return
-
-        yield current_history, "⚡ [Stage 4/7 Optimizer] Trimming to optimal token budget...", session_id
-        ok, (stream_q, opt_chunks), ms, err = pipeline._step(pipeline.optimizer, (q, cleaned), context, results)
-        total_ms += ms
-        if not ok:
-            err_text = f"❌ Optimizer Agent error: {err}"
-            current_history[-1] = (q, err_text)
-            yield current_history, err_text, session_id
-            return
-
-        yield current_history, "🧠 [Stage 5/7 Synthesizer] Generating AI answer via streaming LLM...", session_id
-        accumulated_answer = ""
-        model_used = None
-
-        async for event in llm_service.stream_answer_with_failover(
-            question=stream_q,
-            context_docs=opt_chunks,
-            model=model,
-            hybrid_mode=hybrid_mode,
-        ):
-            if event.get("type") == "token":
-                accumulated_answer += event.get("content", "")
-                current_history[-1] = (q, accumulated_answer)
-                yield current_history, "🧠 Streaming response tokens...", session_id
-            elif event.get("type") == "complete":
-                model_used = event.get("model_used")
-
-        context["model_used"] = model_used
-        context["answer_length"] = len(accumulated_answer)
-
-        yield current_history, "🛡️ [Stage 6/7 Validator] Verification and quality check...", session_id
-        ok, validated, ms, err = pipeline._step(pipeline.validator, accumulated_answer, context, results)
-        total_ms += ms
-
-        yield current_history, "📦 [Stage 7/7 Assembler] Formatting final citations and response...", session_id
-        ok, assembled, ms, err = pipeline._step(pipeline.assembler, validated, context, results)
-        total_ms += ms
-
-        increment_chat_completions()
-
-        final_answer = assembled.get("answer", accumulated_answer)
-        sources = assembled.get("sources") or []
-
-        if include_sources and sources:
-            final_answer += "\n\n---\n**📚 Source Citations:**\n"
-            for i, src in enumerate(sources, 1):
-                final_answer += f"{i}. {src}\n"
-
-        elapsed_sec = round(total_ms / 1000.0, 2) if total_ms > 0 else round(time.time() - start_time, 2)
-        model_name = assembled.get("model_used") or model_used or model
-        final_status = f"✅ Answer generated in {elapsed_sec}s using `{model_name}`"
-
-        current_history[-1] = (q, final_answer)
-        yield current_history, final_status, session_id
-
-    except Exception as exc:
-        logger.exception("Error in Gradio chat stream handler")
-        err_text = f"❌ Pipeline Execution Error: {str(exc)}"
-        current_history[-1] = (q, err_text)
-        yield current_history, err_text, session_id
-
-def get_system_status(session_id: str | None = None) -> dict:
+def get_system_status(session_id: str | None = None, request: gr.Request = None) -> dict:
     session_id = ensure_session_id(session_id)
-    vector_service = vector_registry.get_or_create(session_id)
-    is_ready = vector_service.is_ready
-    return {
-        "status": "ready" if is_ready else "waiting",
-        "message": "PDF loaded and ready for questions" if is_ready else "No PDF loaded. Please upload a PDF first.",
-        "pdf_loaded": is_ready,
-        "model": settings.default_model,
-        "documents_loaded": 1 if is_ready else 0,
-        "server_boot_id": SERVER_BOOT_ID,
-        "session_id": session_id,
-    }
+    with gradio_operation(request, check_upload_rate_limit):
+        vector_service = get_vector_registry().get_or_create(session_id)
+        is_ready = vector_service.is_ready
+        return {
+            "status": "ready" if is_ready else "waiting",
+            "message": "PDF loaded and ready for questions" if is_ready else "No PDF loaded. Please upload a PDF first.",
+            "pdf_loaded": is_ready,
+            "model": settings.default_model,
+            "documents_loaded": vector_service.document_count,
+            "server_boot_id": SERVER_BOOT_ID,
+            "session_id": session_id,
+        }
+
+
+def clear_chat(history, session_id: str, request: gr.Request = None):
+    try:
+        with gradio_operation(request, check_ask_rate_limit):
+            vector_service = get_vector_registry().get_or_create(ensure_session_id(session_id))
+            with closing(require_chat_turn(vector_service)) as turn:
+                next(turn)
+                get_llm_service(vector_service).clear_conversation()
+        return [], "Chat cleared."
+    except HTTPException as exc:
+        return history, str(exc.detail)
+
 
 def get_available_models_info() -> dict:
     models_list = []
@@ -392,7 +293,7 @@ def get_metrics_summary() -> dict:
 def create_gradio_app() -> gr.Blocks:
     with gr.Blocks(title="DocumentRAG Backend Engine") as demo:
 
-        session_state = gr.State(ensure_session_id(None))
+        session_state = gr.State(lambda: str(uuid.uuid4()))
 
         with gr.Column(elem_classes=["main-header"]):
             gr.Markdown(
@@ -449,8 +350,6 @@ def create_gradio_app() -> gr.Blocks:
                             "height": 480,
                             "label": "DocumentRAG 7-Agent Pipeline Response",
                         }
-                        if "type" in inspect.signature(gr.Chatbot).parameters:
-                            chatbot_options["type"] = "tuples"
                         chatbot = gr.Chatbot(**chatbot_options)
                         status_text = gr.Markdown("💡 *Ready for questions.*")
 
@@ -525,7 +424,7 @@ def create_gradio_app() -> gr.Blocks:
                     outputs=[chatbot, status_text, session_state],
                 ).then(lambda: "", outputs=[question_input])
 
-                clear_button.click(lambda: ([], "💡 *Chat cleared.*"), outputs=[chatbot, status_text])
+                clear_button.click(clear_chat, inputs=[chatbot, session_state], outputs=[chatbot, status_text])
 
             with gr.Tab("📊 System Status & Metrics", id="tab_metrics"):
                 gr.Markdown("### 🔍 System Operational Diagnostics & Provider Health")
@@ -578,4 +477,8 @@ demo = create_gradio_app()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", os.environ.get("SERVER_PORT", 7860)))
-    demo.launch(server_name="0.0.0.0", server_port=port, ssr_mode=False)
+    prune_stale_session_indexes()
+    demo.queue(max_size=32, default_concurrency_limit=settings.max_concurrent_requests)
+    demo.launch(server_name="0.0.0.0", server_port=port, ssr_mode=False,
+                max_file_size=settings.max_file_size,
+                app_kwargs={"middleware": [Middleware(BodyLimitMiddleware)]})

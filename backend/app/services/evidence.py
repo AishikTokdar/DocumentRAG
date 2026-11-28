@@ -10,6 +10,12 @@ from urllib.parse import urlsplit
 import tiktoken
 from langchain_core.documents import Document
 
+_TERMS = re.compile(r"[\w-]{2,}")
+_TITLE_UNSAFE = re.compile(r"[\[\]<>\n\r]")
+
+@lru_cache(maxsize=256)
+def _clean_title(title: str) -> str:
+    return _TITLE_UNSAFE.sub(" ", title)
 
 @lru_cache(maxsize=1)
 def _encoding():
@@ -23,7 +29,7 @@ def truncate_tokens(text: str, budget: int) -> str:
     return encoding.decode(encoding.encode(text, disallowed_special=())[:budget])
 
 def terms(text: str) -> set[str]:
-    return set(re.findall(r"[\w-]{2,}", text.lower()))
+    return set(_TERMS.findall(text.lower()))
 
 def rank_evidence(query: str, documents: list[Document]) -> list[Document]:
     query_terms = terms(query)
@@ -48,6 +54,10 @@ def document_identity(metadata: dict) -> str:
 def fit_evidence(documents: list[Document], budget: int, *, limit: int | None = None) -> list[Document]:
     kept: list[Document] = []
     seen: set[tuple[str, str]] = set()
+    formatter = _EvidenceFormatter(documents)
+    ambiguous_titles = any(len(identities) > 1 for identities in formatter.title_ids.values())
+    pieces: list[str] = []
+    conservative_cost = 0
     for doc in documents:
         if limit is not None and len(kept) >= limit:
             break
@@ -61,27 +71,40 @@ def fit_evidence(documents: list[Document], budget: int, *, limit: int | None = 
         key = (source, digest)
         if key in seen:
             continue
-        cost = token_count(format_evidence(kept + [doc])[0])
+        piece, _, source_key = formatter.entry(doc, len(kept) + 1)
+        estimated = conservative_cost + token_count(piece) + 8
+        if ambiguous_titles:
+            # Adding a colliding filename can relabel earlier citations. Preserve exact
+            # selection on this uncommon path instead of over-reserving unused labels.
+            cost = token_count(format_evidence([*kept, doc])[0])
+        else:
+            cost = estimated if estimated <= budget else token_count("\n\n".join([*pieces, piece]))
         if cost > budget:
             continue
         kept.append(doc)
         seen.add(key)
+        pieces.append(piece)
+        formatter.commit(source_key)
+        conservative_cost = cost
+    while kept and token_count(format_evidence(kept)[0]) > budget:
+        kept.pop()
     return kept
 
-def format_evidence(documents: list[Document]) -> tuple[str, dict[str, str]]:
-    blocks = []
-    sources: dict[str, str] = {}
-    citations = {}
-    title_ids: dict[str, set[str]] = defaultdict(set)
-    def clean_title(meta: dict) -> str:
-        return re.sub(r"[\[\]<>\n\r]", " ", str(meta.get("source_file") or "Document"))
-    for d in documents:
-        title_ids[clean_title(d.metadata)].add(str(d.metadata.get("document_id", "")))
-    for i, doc in enumerate(documents, 1):
-        evidence_id = f"E{i}"
+class _EvidenceFormatter:
+    def __init__(self, documents: list[Document]):
+        self.sources: dict[str, str] = {}
+        self.title_ids: dict[str, set[str]] = defaultdict(set)
+        for doc in documents:
+            self.title_ids[_clean_title(str(doc.metadata.get("source_file") or "Document"))].add(str(doc.metadata.get("document_id", "")))
+
+    def commit(self, source_key: str) -> None:
+        self.sources.setdefault(source_key, f"P{len(self.sources) + 1}")
+
+    def entry(self, doc: Document, index: int) -> tuple[str, str, str]:
+        evidence_id = f"E{index}"
         meta = doc.metadata
-        title = clean_title(meta)
-        if len(title_ids[title]) > 1 and meta.get("document_id"):
+        title = _clean_title(str(meta.get("source_file") or "Document"))
+        if len(self.title_ids[title]) > 1 and meta.get("document_id"):
             title += " (" + str(meta["document_id"])[:8] + ")"
         page = meta.get("page")
         label = f"{title} - Page {page + 1}" if isinstance(page, int) else title
@@ -90,22 +113,28 @@ def format_evidence(documents: list[Document]) -> tuple[str, dict[str, str]]:
             safe_url = urlsplit(url).scheme in {"https", "http"} and bool(urlsplit(url).hostname)
         except ValueError:
             safe_url = False
-        citations[evidence_id] = (
+        citation = (
             f"[{label}]({url.replace(' ', '%20').replace(')', '%29')})"
             if safe_url
             else f"[{label}]"
         )
         source_key = str(meta.get("document_id") or meta.get("source_file") or title)
-        if source_key not in sources:
-            sources[source_key] = f"P{len(sources) + 1}"
-            blocks.append(
-                f"Source {sources[source_key]}: {title}"
-            )
+        source = self.sources.get(source_key, f"P{len(self.sources) + 1}")
+        prefix = f"Source {source}: {title}\n\n" if source_key not in self.sources else ""
         scope = meta.get("evidence_scope", "full_text")
         location = f"; page={page + 1}" if isinstance(page, int) else ""
-        blocks.append(
-            f"[{evidence_id}] document={sources[source_key]}{location}; scope={scope}\n{doc.page_content}"
-        )
+        return f"{prefix}[{evidence_id}] document={source}{location}; scope={scope}\n{doc.page_content}", citation, source_key
+
+
+def format_evidence(documents: list[Document]) -> tuple[str, dict[str, str]]:
+    formatter = _EvidenceFormatter(documents)
+    blocks = []
+    citations = {}
+    for index, doc in enumerate(documents, 1):
+        block, citation, key = formatter.entry(doc, index)
+        blocks.append(block)
+        citations[f"E{index}"] = citation
+        formatter.commit(key)
     return "\n\n".join(blocks), citations
 
 OMITTED_PASSAGE = "Insufficient evidence to verify this passage"
@@ -363,7 +392,9 @@ def _ground_answer_strict(
                 if measurements(claim) - measurements(source):
                     return "I cannot verify this response: a quantity or unit differs from evidence."
                 if numbers - supported:
-                    return "I cannot verify this response: a numerical claim is absent from its cited evidence."
+                    missing = ", ".join(sorted(numbers - supported)[:8])
+                    return ("I cannot verify this response: a numerical claim is absent from its cited evidence. "
+                            f"Unsupported values: {missing}; cited IDs: {', '.join(unit_refs)}.")
     return resolve_citations(answer, citations)
 
 def ground_answer(
@@ -408,7 +439,16 @@ def ground_answer(
                 cells = max(1, len(block.strip().strip("|").split("|")))
                 kept.append("| " + OMITTED_PASSAGE + " |" + " — |" * (cells - 1))
             else:
-                kept.append(OMITTED_PASSAGE + ".")
+                units = _claim_units(block)
+                if len(units) > 1:
+                    fragments = []
+                    for unit in units:
+                        cleaned = unit.lstrip(" \t\n.,;:")
+                        verified = _ground_answer_strict(cleaned, citations, documents, allow_background=allow_background)
+                        fragments.append(OMITTED_PASSAGE if verified.startswith(("I cannot verify", "I cannot provide")) else verified)
+                    kept.append("\n\n".join(fragments))
+                else:
+                    kept.append(OMITTED_PASSAGE + ".")
         else:
             kept.append(checked)
     return "".join(kept)

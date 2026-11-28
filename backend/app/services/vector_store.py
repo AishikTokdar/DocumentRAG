@@ -31,18 +31,21 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
 from ..config import AIProvider, get_embedding_fallback_chain, get_settings
-from .chunking import LOCAL_EMBEDDING_MODEL
+from .chunking import LOCAL_EMBEDDING_MODEL, LOCAL_EMBEDDING_REVISION, document_splitter
 from .embedding_clients import GeminiEmbeddings
+from .evidence import document_identity, fit_evidence, rank_evidence
 from .hybrid_retrieval import HybridIndex
 from .reranking import rerank_documents
 
 logger = logging.getLogger(__name__)
+_MAX_MANIFEST_BYTES = 10_000_000
+_MAX_INDEX_BYTES = 100_000_000
 
 @lru_cache(maxsize=4)
 def get_local_embeddings(model: str) -> Embeddings:
     return HuggingFaceEmbeddings(
         model_name=model,
-        model_kwargs={"device": "cpu"},
+        model_kwargs={"device": "cpu", "revision": LOCAL_EMBEDDING_REVISION, "trust_remote_code": False},
         encode_kwargs={"batch_size": 16, "normalize_embeddings": True},
     )
 
@@ -59,6 +62,7 @@ class VectorStoreService:
         self.chat_service: Any = None
         self._hybrid: HybridIndex | None = None
         self._read_state: tuple[FAISS, HybridIndex] | None = None
+        self._corpus_id: str | None = None
 
         self._try_load_from_disk()
 
@@ -118,12 +122,14 @@ class VectorStoreService:
             return
         try:
             if (
-                manifest.stat().st_size > 10000000
-                or (path / "index.faiss").stat().st_size > 100000000
+                manifest.stat().st_size > _MAX_MANIFEST_BYTES
+                or (path / "index.faiss").stat().st_size > _MAX_INDEX_BYTES
             ):
                 return
             data = json.loads(manifest.read_text(encoding="utf-8"))
-            if data.get("schema_version") != 1:
+            if data.get("schema_version") not in (1, 2):
+                return
+            if len(data["documents"]) > self.settings.max_document_chunks:
                 return
             if data.get("chunk_tokens") != self.settings.embedding_chunk_tokens or data.get("overlap_tokens") != self.settings.embedding_overlap_tokens:
                 return
@@ -148,7 +154,12 @@ class VectorStoreService:
             index = faiss.read_index(str(path / "index.faiss"))
             if index.d != data.get("dimensions"):
                 return
-            documents = {key: Document(**value) for key, value in data["documents"].items()}
+            documents = {}
+            for key, value in data["documents"].items():
+                metadata = dict(value["metadata"])
+                if "parent_ref" in value:
+                    metadata["parent_content"] = data["parents"][value["parent_ref"]]
+                documents[key] = Document(page_content=value["page_content"], metadata=metadata)
             mapping = {int(key): value for key, value in data["mapping"].items()}
             self.vectorstore = FAISS(emb, index, InMemoryDocstore(documents), mapping)
             self.embeddings = emb
@@ -168,8 +179,25 @@ class VectorStoreService:
         with tempfile.TemporaryDirectory(dir=path) as temporary:
             temp = Path(temporary)
             faiss.write_index(store.index, str(temp / "index.faiss"))
+            if (temp / "index.faiss").stat().st_size > _MAX_INDEX_BYTES:
+                raise ValueError("Document index exceeds the storage limit")
+            parents: dict[str, str] = {}
+            documents: dict[str, dict[str, Any]] = {}
+            for key, doc in cast(InMemoryDocstore, store.docstore)._dict.items():
+                metadata = dict(doc.metadata)
+                parent = metadata.pop("parent_content", None)
+                value: dict[str, Any] = {"page_content": doc.page_content, "metadata": metadata}
+                if isinstance(parent, str):
+                    ref = hashlib.sha256(parent.encode()).hexdigest()
+                    parents[ref] = parent
+                    value["parent_ref"] = ref
+                elif parent is not None:
+                    metadata["parent_content"] = parent
+                documents[key] = value
+            if len(documents) > self.settings.max_document_chunks:
+                raise ValueError("Documents exceed the indexing limit")
             data = {
-                "schema_version": 1,
+                "schema_version": 2,
                 "dimensions": store.index.d,
                 "normalization": "unit",
                 "chunk_tokens": self.settings.embedding_chunk_tokens,
@@ -177,12 +205,17 @@ class VectorStoreService:
                 "embedding": spec,
                 "index_sha256": hashlib.sha256((temp / "index.faiss").read_bytes()).hexdigest(),
                 "mapping": store.index_to_docstore_id,
-                "documents": {
-                    key: {"page_content": doc.page_content, "metadata": doc.metadata}
-                    for key, doc in cast(InMemoryDocstore, store.docstore)._dict.items()
-                },
+                "parents": parents,
+                "documents": documents,
             }
-            (temp / "metadata.json").write_text(json.dumps(data), encoding="utf-8")
+            size = 0
+            with (temp / "metadata.json").open("wb") as manifest:
+                for part in json.JSONEncoder().iterencode(data):
+                    encoded = part.encode("utf-8")
+                    size += len(encoded)
+                    if size > _MAX_MANIFEST_BYTES:
+                        raise ValueError("Document metadata exceeds the storage limit")
+                    manifest.write(encoded)
             os.replace(temp / "index.faiss", path / "index.faiss")
             os.replace(temp / "metadata.json", path / "metadata.json")
 
@@ -210,6 +243,7 @@ class VectorStoreService:
             self.vectorstore, self.embeddings, self._embedding_spec = store, emb, spec
             self._hybrid = hybrid
             self._read_state = (store, hybrid)
+            self._corpus_id = None
             self.chat_service = None
 
     def create_from_documents(self, documents: list[Document]) -> int:
@@ -248,6 +282,28 @@ class VectorStoreService:
                                balance_sources=balance_sources, anchor_query=anchor_query,
                                source_ids=source_ids))[:k]
 
+    def recover_evidence(self, query: str, source_ids: frozenset[str]) -> list[Document]:
+        """Search the original documents and include bounded section context."""
+        if not source_ids:
+            return []
+        hits = [doc for doc in self.similarity_search(query, k=4, source_ids=source_ids)
+                if document_identity(doc.metadata) in source_ids]
+        parents: list[Document] = []
+        seen: set[tuple[str, str]] = set()
+        for doc in hits:
+            parent = doc.metadata.get("parent_content")
+            if not isinstance(parent, str) or not parent.strip():
+                continue
+            identity = document_identity(doc.metadata)
+            key = (identity, str(doc.metadata.get("parent_id") or parent))
+            if key in seen:
+                continue
+            seen.add(key)
+            windows = document_splitter(512, 96).split_text(parent)
+            parents.extend(rank_evidence(query, [Document(page_content=text, metadata=dict(doc.metadata))
+                                                for text in windows])[:2])
+        return fit_evidence([*parents, *hits], min(self.settings.grounding_input_tokens // 2, 3000))
+
     @property
     def document_files(self) -> list[dict[str, Any]]:
         store = self.vectorstore
@@ -273,12 +329,18 @@ class VectorStoreService:
 
     @property
     def corpus_id(self) -> str | None:
-        if self.vectorstore is None:
-            return None
-        store = self.vectorstore
-        documents = [store.docstore.search(key) for key in store.index_to_docstore_id.values()]
-        content = [(d.metadata, d.page_content) for d in documents if isinstance(d, Document)]
-        return hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()
+        with self._write_lock:
+            if self.vectorstore is None:
+                return None
+            if self._corpus_id is None:
+                store = self.vectorstore
+                documents = [store.docstore.search(key) for key in store.index_to_docstore_id.values()]
+                content = [(d.metadata, d.page_content) for d in documents if isinstance(d, Document)]
+                digest = hashlib.sha256()
+                for part in json.JSONEncoder(sort_keys=True, default=str).iterencode(content):
+                    digest.update(part.encode())
+                self._corpus_id = digest.hexdigest()
+            return self._corpus_id
 
     @property
     def document_count(self) -> int:
@@ -307,6 +369,7 @@ class VectorStoreService:
         return self.vectorstore is not None
 
     def clear(self) -> None:
+        self._corpus_id = None
         self.chat_service = None
         self.vectorstore = None
         self.embeddings = None

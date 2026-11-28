@@ -17,6 +17,7 @@ import ipaddress
 import threading
 import time
 from collections import deque
+from functools import lru_cache
 
 from fastapi import HTTPException, Request
 
@@ -26,13 +27,21 @@ _lock = threading.Lock()
 _upload_hits: dict[str, deque[float]] = {}
 _ask_hits: dict[str, deque[float]] = {}
 
+@lru_cache(maxsize=4)
+def _trusted_networks(configuration: str) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    networks = []
+    for cidr in configuration.split(","):
+        if cidr.strip():
+            # An invalid configuration is an error, not permission to trust a header.
+            networks.append(ipaddress.ip_network(cidr.strip(), strict=False))
+    return tuple(networks)
+
 def client_ip(request: Request) -> str:
     peer = request.client.host if request.client else "unknown"
     try:
         trusted = any(
-            ipaddress.ip_address(peer) in ipaddress.ip_network(cidr.strip(), strict=False)
-            for cidr in get_settings().trusted_proxy_ips.split(",")
-            if cidr.strip()
+            ipaddress.ip_address(peer) in network
+            for network in _trusted_networks(get_settings().trusted_proxy_ips)
         )
     except ValueError:
         trusted = False

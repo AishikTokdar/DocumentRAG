@@ -111,6 +111,13 @@ class Settings(BaseSettings):
     report_max_tokens: int = Field(default=3500, ge=512, le=8192)
     followup_max_tokens: int = Field(default=800, ge=128, le=4096)
     max_answer_parts: int = Field(default=6, ge=1, le=8)
+    semantic_grounding: bool = True
+    grounding_batch_claims: int = Field(default=8, ge=1, le=24)
+    grounding_max_batches: int = Field(default=6, ge=1, le=8)
+    grounding_input_tokens: int = Field(default=6500, ge=512, le=16000)
+    grounding_output_tokens: int = Field(default=1800, ge=256, le=4096)
+    grounding_retry_attempts: int = Field(default=3, ge=0, le=10)
+    grounding_completion_timeout_seconds: float = Field(default=240, ge=1, le=600)
     local_reranker_model: str | None = None
     reranker_min_score: float | None = None
     stream_usage_providers: str = ""

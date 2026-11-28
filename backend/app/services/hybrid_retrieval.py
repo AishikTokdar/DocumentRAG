@@ -8,9 +8,11 @@ from langchain_core.documents import Document
 
 from .evidence import document_identity
 
+_WORDS = re.compile(r"[^\W_]+(?:[./-][^\W_]+)*")
+_RRF = tuple(1 / (60 + rank) for rank in range(1, 2001))
 
 def words(text: str) -> list[str]:
-    return re.findall(r"[^\W_]+(?:[./-][^\W_]+)*", text.casefold())
+    return _WORDS.findall(text.casefold())
 
 class HybridIndex:
     def __init__(self, documents: list[Document]):
@@ -24,32 +26,29 @@ class HybridIndex:
         self.frequency: Counter[str] = Counter()
         for count in self.counts:
             self.frequency.update(count.keys())
+        self.postings: dict[str, list[tuple[int, float]]] = {}
+        for index, count in enumerate(self.counts):
+            denominator = 1.5 * (0.25 + 0.75 * self.lengths[index] / self.average)
+            for word, frequency in count.items():
+                self.postings.setdefault(word, []).append((index, frequency * 2.5 / (frequency + denominator)))
+        self.idf = {word: math.log(1 + (len(documents) - frequency + 0.5) / (frequency + 0.5))
+                    for word, frequency in self.frequency.items()}
     def lexical(self, query: str, k: int = 30) -> list[int]:
-        scores = []
-        query_terms = set(words(query))
-        for i, count in enumerate(self.counts):
-            score = 0.0
-            for word in query_terms:
-                tf = count[word]
-                if tf:
-                    df = self.frequency[word]
-                    idf = math.log(1 + (len(self.documents) - df + 0.5) / (df + 0.5))
-                    score += (
-                        idf * tf * 2.5 / (tf + 1.5 * (0.25 + 0.75 * self.lengths[i] / self.average))
-                    )
-            if score > 0:
-                scores.append((score, i))
-        return [i for _, i in sorted(scores, key=lambda pair: (-pair[0], pair[1]))[:k]]
+        scores: dict[int, float] = {}
+        for word in sorted(set(words(query))):
+            for index, normalized_frequency in self.postings.get(word, ()):
+                scores[index] = scores.get(index, 0.0) + self.idf[word] * normalized_frequency
+        return sorted(scores, key=lambda index: (-scores[index], index))[:max(0, k)]
     def search(self, store: Any, query: str, k: int = 30, *, balance_sources: bool = False,
                anchor_query: str | None = None,
                source_ids: frozenset[str] | None = None) -> list[Document]:
         candidates = self.dense_size if balance_sources or source_ids else min(k, self.dense_size)
         dense = store.similarity_search(query, k=candidates)
-        dense_ids = list(dict.fromkeys(self.positions[self.key(doc)] for doc in dense if self.key(doc) in self.positions))
+        dense_ids = list(dict.fromkeys(self.positions[key] for doc in dense if (key := self.key(doc)) in self.positions))
         scores: dict[int, float] = {}
         for ranking in (dense_ids, self.lexical(query, candidates)):
             for rank, index in enumerate(ranking, 1):
-                scores[index] = scores.get(index, 0) + 1 / (60 + rank)
+                scores[index] = scores.get(index, 0) + (_RRF[rank - 1] if rank <= len(_RRF) else 1 / (60 + rank))
         identifiers = {word for word in words(anchor_query if anchor_query is not None else query) if any(c.isdigit() for c in word)
                        and any(separator in word for separator in (".", "/", "-"))}
         ordered = sorted(scores, key=lambda index: (

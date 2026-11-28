@@ -16,7 +16,7 @@ class BodyLimitMiddleware:
             return await self.app(scope, receive, send)
         limit = (
             get_settings().max_file_size + 1048576
-            if scope["path"] in {"/upload", "/api/analyze/stream"}
+            if scope["path"] in {"/upload", "/api/analyze/stream", "/gradio_api/upload"}
             else 131072
         )
         headers = dict(scope.get("headers", []))
@@ -41,6 +41,7 @@ class BodyLimitMiddleware:
         expensive = scope["path"] in {
             "/api/oversight",
             "/upload",
+            "/gradio_api/upload",
             "/ask",
             "/ask/stream",
             "/status",

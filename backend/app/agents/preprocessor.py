@@ -14,6 +14,10 @@ from langchain_core.documents import Document
 
 from .base_agent import BaseAgent
 
+_NEWLINES = re.compile(r"\n{3,}")
+_SPACES = re.compile(r"[ \t]+")
+_UNICODE_REPLACEMENTS = (("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"'),
+                         ("\u2013", "-"), ("\u2014", "-"), ("\u2026", "..."))
 
 class PreprocessorAgent(BaseAgent):
     def __init__(self):
@@ -22,23 +26,16 @@ class PreprocessorAgent(BaseAgent):
     @staticmethod
     def _normalize_whitespace(text: str) -> str:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        text = re.sub(r"[ \t]+", " ", text)
+        text = _NEWLINES.sub("\n\n", text)
+        text = _SPACES.sub(" ", text)
         return text.strip()
 
     @staticmethod
     def _normalize_unicode(text: str) -> str:
+        if text.isascii():
+            return text
         text = unicodedata.normalize("NFC", text)
-        replacements = {
-            "\u2018": "'",
-            "\u2019": "'",
-            "\u201c": '"',
-            "\u201d": '"',
-            "\u2013": "-",
-            "\u2014": "-",
-            "\u2026": "...",
-        }
-        for old, new in replacements.items():
+        for old, new in _UNICODE_REPLACEMENTS:
             text = text.replace(old, new)
         return text
 

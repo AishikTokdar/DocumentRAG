@@ -40,10 +40,12 @@ def report_depth(source_count: int, intent: str = "summary") -> str:
     )
     return (
         f"\nFor this multi-document report, cover all {source_count} sources with supplied evidence. "
-        f"Unless the question specifies another format or length, give each source an unnumbered Markdown ## topic "
-        f"heading and at least two substantive paragraphs. Aim for {words} words per source when supported. "
+        f"Unless the question specifies another format or length, give each source a Markdown ## heading "
+        f"using its exact supplied filename, including the extension, and at least two substantive paragraphs. "
+        f"Aim for {words} words per source when supported. "
         "Put a blank line after headings and between paragraphs. Keep headings free of factual claims. "
         "Use distinct details, roles, conditions and procedures from the passages to explain what matters. "
         "Cite each factual paragraph or bullet. Leave unsupported material out instead of padding the answer "
-        "or adding empty sections." + comparison_instructions
+        "or adding empty sections. Summarize each source independently; any assertion that sources agree, "
+        "mirror each other, or differ must cite every source involved." + comparison_instructions
     )

@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator
+from functools import partial
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -18,6 +19,7 @@ from ..agents.pipeline import AgentPipeline
 from ..models import AnswerResponse, QuestionRequest
 from ..services.ip_rate_limit import check_ask_rate_limit
 from ..services.llm_service import LLMService
+from ..services.request_limits import run_bounded_worker
 from ..services.usage_counters import increment_chat_completions
 from ..services.vector_store import VectorStoreService
 from .upload import get_vector_service
@@ -60,14 +62,14 @@ async def ask_question(
 
     try:
         pipeline = AgentPipeline(vector_service, llm_service)
-        result = await run_in_threadpool(
+        result = await run_bounded_worker(partial(
             pipeline.run,
             question=llm_service.contextual_question(request.question),
             original_question=request.question,
             model=request.model,
             include_sources=request.include_sources,
             hybrid_mode=request.hybrid_mode,
-        )
+        ))
 
         if not result.success:
             raise HTTPException(

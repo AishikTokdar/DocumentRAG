@@ -50,6 +50,8 @@ class AgentPipeline:
     ):
         self.vector_service = vector_service
         self.llm_service = llm_service
+        if isinstance(vector_service, VectorStoreService) and isinstance(llm_service, LLMService):
+            self.llm_service.evidence_retriever = vector_service.recover_evidence
         self.retrieval_k = retrieval_k if retrieval_k is not None else get_settings().retrieval_k
         self.extractor = ExtractorAgent(vector_service, k=self.retrieval_k)
         self.analyzer = AnalyzerAgent()
