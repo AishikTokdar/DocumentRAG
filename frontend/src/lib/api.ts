@@ -64,9 +64,10 @@ function withSessionHeaders(init?: RequestInit): RequestInit {
 async function fetchWithErrorHandling<T>(
   url: string,
   options?: RequestInit,
+  timeoutMs = 180_000,
 ): Promise<T> {
   try {
-    const signal = requestSignal(options?.signal);
+    const signal = requestSignal(options?.signal, timeoutMs);
     const response = await fetch(url, withSessionHeaders({ ...options, signal }));
 
     if (!response.ok) {
@@ -103,6 +104,7 @@ export interface StreamCallbacks {
   }) => void;
   onError: (message: string) => void;
   onStatus?: (stage: string, message: string) => void;
+  onVerified?: (answer: string) => void;
 }
 
 export function streamQuestion(
@@ -119,7 +121,7 @@ export function streamQuestion(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(request),
-          signal: requestSignal(controller.signal),
+          signal: requestSignal(controller.signal, 900_000),
         }),
       );
 
@@ -132,7 +134,10 @@ export function streamQuestion(
       let completed = false;
       for await (const {event, data} of readServerEvents(response.body)) {
         if (event === "token") callbacks.onToken(data.content ?? "");
-        else if (event === "status") callbacks.onStatus?.(data.stage, data.message);
+        else if (event === "status") {
+          callbacks.onStatus?.(data.stage, data.message);
+          if (typeof data.verified_answer === "string") callbacks.onVerified?.(data.verified_answer);
+        }
         else if (event === "error") { callbacks.onError(errorDetail(data.message, "Stream interrupted")); return; }
         else if (event === "done") { completed = true; callbacks.onDone(data); return; }
       }
@@ -215,6 +220,7 @@ export const api = {
         body: JSON.stringify(requestBody),
         signal,
       },
+      900_000,
     );
   },
 };

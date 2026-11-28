@@ -84,7 +84,7 @@ npm run test:security
 npm run build
 ```
 
-The backend checker runs Ruff, mypy, and unittest (88 unit tests). `node scripts/check-backend.mjs` selects the project virtual environment or `BACKEND_PYTHON`. Tests substitute model generation and use deterministic embeddings; they do not consume paid inference. CI runs these checks on Linux.
+The backend checker runs Ruff, mypy, and unittest (133 tests). `node scripts/check-backend.mjs` selects the project virtual environment or `BACKEND_PYTHON`. Tests substitute model generation and use deterministic embeddings; they do not consume paid inference. CI runs these checks on Linux.
 
 ## License
 

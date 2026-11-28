@@ -3,8 +3,8 @@ import {build} from "esbuild";
 import {createRequire} from "node:module";
 import test from "node:test";
 const require=createRequire(import.meta.url);
-async function load(entry) {
- const result=await build({entryPoints:[entry],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",define:{"import.meta.env":JSON.stringify({DEV:false})},alias:{"@":"./src"}});
+async function load(entry, env = {DEV:false}) {
+ const result=await build({entryPoints:[entry],bundle:true,write:false,platform:"node",format:"cjs",jsx:"automatic",define:{"import.meta.env":JSON.stringify(env)},alias:{"@":"./src"}});
  const module={exports:{}};
  new Function("require","module","exports",result.outputFiles[0].text)(require,module,module.exports);
  return module.exports;
@@ -98,7 +98,27 @@ test("request cancellation propagates through the timeout signal",()=>{
  const controller=new AbortController();const signal=requestSignal(controller.signal);
  controller.abort();assert.equal(signal.aborted,true);
 });
-const {api}=await load("src/lib/api.ts");
+const {api,streamQuestion}=await load("src/lib/api.ts");
+test("untrusted query and stored overrides cannot redirect session headers or uploads",async()=>{
+ const names=["window","sessionStorage","localStorage","fetch"];
+ const original=new Map(names.map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]));
+ try {
+  globalThis.sessionStorage={getItem:()=>"https://untrusted.invalid",setItem:()=>{}};
+  globalThis.localStorage={getItem:()=>"00000000-0000-4000-8000-000000000001",setItem:()=>{}};
+  const requests=[];
+  globalThis.fetch=async(url,options)=>{requests.push({url,options});return new Response("{}",{headers:{"content-type":"application/json"}});};
+  for(const query of ["?api_url=https://untrusted.invalid","?backend_url=https://untrusted.invalid","?port=1234","?api_port=1234","?backend_port=1234",""]) {
+   globalThis.window={location:{search:query,hostname:"trusted.invalid"}};
+   const {api:configuredApi}=await load("src/lib/api.ts",{DEV:false,VITE_API_BASE_URL:"https://approved-api.invalid"});
+   await configuredApi.getStatus();
+   await configuredApi.uploadPDFs([new File(["%PDF-fixture"],"test.pdf")]);
+  }
+  assert.equal(requests.length,12);
+  assert.ok(requests.every(({url,options})=>url.startsWith("https://approved-api.invalid/") && options.headers["X-Chat-Session-Id"]));
+ } finally {
+  for(const name of names) { const descriptor=original.get(name); if(descriptor)Object.defineProperty(globalThis,name,descriptor);else delete globalThis[name]; }
+ }
+});
 test("JSON API retains abort semantics and safely normalizes validation errors",async()=>{
  const original=globalThis.fetch;
  try {
@@ -107,5 +127,26 @@ test("JSON API retains abort semantics and safely normalizes validation errors",
   globalThis.fetch=async(_url,options)=>{options.signal.throwIfAborted();throw new Error("should be aborted");};
   const controller=new AbortController();controller.abort();
   await assert.rejects(api.askQuestion("Question",undefined,true,false,controller.signal),{name:"AbortError"});
+ } finally {globalThis.fetch=original;}
+});
+
+test("streamed verified batches replace the draft and preserve the complete final answer",async()=>{
+ const original=globalThis.fetch;
+ const first="First verified part [document.pdf - Page 1].";
+ const complete=first+"\n\nSecond verified part [document.pdf - Page 2].";
+ const events=[
+  ["token",{content:"Unverified draft"}],
+  ["status",{stage:"verify",message:"Next batch",verified_answer:first}],
+  ["status",{stage:"verify",message:"Verified",verified_answer:complete}],
+  ["done",{answer:complete}],
+ ];
+ try {
+  globalThis.fetch=async()=>new Response(events.map(([event,data])=>`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(""),{headers:{"content-type":"text/event-stream"}});
+  const verified=[];
+  const final=await new Promise((resolve,reject)=>streamQuestion({question:"Summarize documents"},{
+   onToken:()=>{},onVerified:text=>verified.push(text),onDone:resolve,onError:reject,
+  }));
+  assert.deepEqual(verified,[first,complete]);
+  assert.equal(final.answer,complete);
  } finally {globalThis.fetch=original;}
 });

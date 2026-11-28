@@ -4,7 +4,7 @@ emoji: 📄
 colorFrom: gray
 colorTo: yellow
 sdk: gradio
-sdk_version: 6.31.0
+sdk_version: 6.32.0
 python_version: "3.12"
 app_file: app.py
 pinned: false
@@ -24,9 +24,9 @@ Do not upload `.env`, virtual environments, caches, indexes, uploads, or documen
 
 For local API-only use: install `requirements-dev.txt`, then run `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers`. API-only containers install `requirements-api.txt`; the default backend upload profile includes Gradio and Spaces.
 
-The Gradio profile currently constrains Pillow below 13 and has unresolved optional dependency advisories. The API-only profile is audited separately; passing an API-only audit does not certify this profile.
+The Gradio profile requires Pillow 13 or newer. Both the API and Gradio profiles are audited separately in CI.
 
-The Gradio SDK automatically installs MCP/OAuth extras. Gradio 6.31's MCP extra requires Pydantic `<=2.12.5`, so this upload profile uses that compatible range and Torch `<=2.13.0`. The lean API/Docker profile keeps Pydantic `>=2.14.2`. Install these profiles in separate environments; do not substitute `requirements-api.txt` for the Space's `requirements.txt`.
+The Gradio SDK automatically installs MCP/OAuth extras. Gradio 6.32's MCP extra requires Pydantic `<=2.12.5`, so this upload profile uses that compatible range and Torch `<=2.13.0`. The lean API/Docker profile keeps Pydantic `>=2.14.2`. Install these profiles in separate environments; do not substitute `requirements-api.txt` for the Space's `requirements.txt`.
 
 Length-limited answers continue automatically in bounded parts using the same model and evidence. Streaming displays the first part as it arrives, shows continuation progress, then appends subsequent parts. `MAX_ANSWER_PARTS` defaults to 6; the request deadline still applies. Limits and interruptions are disclosed, and incomplete output is not cached as a successful full answer.
 

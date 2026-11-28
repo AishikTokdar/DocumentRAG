@@ -145,3 +145,12 @@ temp/
 Thumbs.db
 desktop.ini
 .validation/
+/scripts/evaluate_grounding.py
+/scripts/evaluate_recovery.py
+/scripts/run_benchmarks.py
+/backend/tests/test_claim_recovery.py
+/backend/tests/test_grounding_quality.py
+/backend/tests/test_retrieval_performance.py
+/backend/tests/test_security_fixes.py
+/backend/tests/test_verification_queue.py
+/backend/tests/fixtures/grounding_quality_cases.json

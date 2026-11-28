@@ -3,45 +3,6 @@ function trimTrailingSlashes(s: string): string {
 }
 
 export function resolveApiBaseUrl(): string {
-  if (typeof window !== "undefined") {
-    try {
-      const search = window.location.search;
-      if (search) {
-        const urlParams = new URLSearchParams(search);
-        const queryPort =
-          urlParams.get("port") ||
-          urlParams.get("api_port") ||
-          urlParams.get("backend_port");
-        if (queryPort && /^\d+$/.test(queryPort.trim())) {
-          const port = queryPort.trim();
-          sessionStorage.setItem("DOCUMENT_RAG_PORT", port);
-          const host = window.location.hostname || "localhost";
-          return `http://${host}:${port}`;
-        }
-
-        const queryUrl = urlParams.get("api_url") || urlParams.get("backend_url");
-        if (queryUrl && queryUrl.trim()) {
-          const cleaned = trimTrailingSlashes(queryUrl.trim());
-          sessionStorage.setItem("DOCUMENT_RAG_API_URL", cleaned);
-          return cleaned;
-        }
-      }
-
-      const storedPort = sessionStorage.getItem("DOCUMENT_RAG_PORT");
-      if (storedPort && /^\d+$/.test(storedPort.trim())) {
-        const host = window.location.hostname || "localhost";
-        return `http://${host}:${storedPort.trim()}`;
-      }
-
-      const storedUrl = sessionStorage.getItem("DOCUMENT_RAG_API_URL");
-      if (storedUrl && storedUrl.trim()) {
-        return trimTrailingSlashes(storedUrl.trim());
-      }
-    } catch {
-      /* empty */
-    }
-  }
-
   const raw = import.meta.env.VITE_API_BASE_URL;
   const trimmed = typeof raw === "string" ? raw.trim() : "";
 

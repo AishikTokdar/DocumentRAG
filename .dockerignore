@@ -18,6 +18,8 @@
 **/*.log
 **/*.tsbuildinfo
 **/package-lock.json
+!package-lock.json
+!frontend/package-lock.json
 **/yarn.lock
 **/pnpm-lock.yaml
 **/bun.lockb

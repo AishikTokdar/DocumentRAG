@@ -7,7 +7,6 @@ dist
 tests
 *.log
 .wrangler
-package-lock.json
 yarn.lock
 pnpm-lock.yaml
 bun.lockb

@@ -143,6 +143,13 @@ export function useChat(): UseChatReturn {
               setState((prev) => ({ ...prev, streamingAnswer: preview }));
             }, 50);
           },
+          onVerified(answer) {
+            if (streamId !== streamGenerationRef.current) return;
+            finishPreview();
+            draft.text = answer;
+            pendingAnswer.current = draft;
+            setState((prev) => ({ ...prev, streamingAnswer: answer }));
+          },
           onDone(meta) {
             if (streamId !== streamGenerationRef.current) return;
             finishPreview();

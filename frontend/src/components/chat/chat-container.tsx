@@ -901,10 +901,13 @@ export function ChatContainer() {
                 ))}
 
                 {streamingAnswer !== null && streamingAnswer.length > 0 && (
+                  <div>
+                  <p className="px-3 py-1 text-xs text-stone-500">Draft answer — evidence verification pending</p>
                   <ChatMessage
                     role="assistant"
                     content={streamingAnswer}
                   />
+                  </div>
                 )}
                 {isLoading && streamingAnswer && statusMessage && (
                   <p role="status" className="px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300">{statusMessage}</p>
