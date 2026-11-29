@@ -79,6 +79,9 @@ node_modules/
 package-lock.json
 */package-lock.json
 **/package-lock.json
+# These lockfiles are required for root and standalone frontend installs.
+!package-lock.json
+!frontend/package-lock.json
 yarn.lock
 */yarn.lock
 **/yarn.lock
