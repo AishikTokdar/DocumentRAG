@@ -11,6 +11,12 @@ from ..config import get_settings
 
 def extract_pdf(path: str) -> dict:
     settings = get_settings()
+    worker_environment = {
+        name: os.environ[name]
+        for name in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+                     "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
+        if name in os.environ
+    }
     try:
         result = subprocess.run(
             [
@@ -23,6 +29,7 @@ def extract_pdf(path: str) -> dict:
                 str(settings.pdf_memory_limit_mb),
             ],
             capture_output=True,
+            env=worker_environment,
             timeout=30,
             check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
