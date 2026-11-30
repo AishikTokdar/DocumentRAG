@@ -1,13 +1,21 @@
 # Deploy the DocumentRAG frontend
 
-Use the same static frontend workflow as ResearchPaperRAG. The frontend calls the Gradio Space's FastAPI routes directly; no Cloudflare Function is needed.
+Set `VITE_API_BASE_URL` to the public backend origin for production and preview builds, for example `https://YOUR-SPACE.hf.space`. Use the origin without a path. Set the backend’s `CORS_ORIGINS` to the exact frontend origin and keep API keys in backend secrets.
 
-For Cloudflare Pages Git integration, set root directory `frontend`, build command `npm run build`, output directory `dist`, and `NODE_VERSION=24`. Set `VITE_API_BASE_URL=https://YOUR-SPACE.hf.space` in production and preview build variables, then rebuild. Use the origin only, without `/api` or `/gradio`.
+| Platform | Root directory | Build command | Output directory |
+| --- | --- | --- | --- |
+| Cloudflare Pages (Git) | `frontend` | `npm run build` | `dist` |
+| Vercel | Repository root or `frontend` | `npm run build` | `dist` |
 
-For drag-and-drop deployment, set that variable in `frontend/.env.local`, run `npm ci` then `npm run build` inside `frontend`, and upload **`frontend/dist`** to Pages Direct Upload. Uploading raw React source does not build it; dashboard variables cannot change an already-built upload.
+Use Node.js 24. For Cloudflare Pages, set `NODE_VERSION=24` in the build environment. Vercel's rewrites and Cloudflare Pages' built-in SPA fallback handle direct navigation to routes such as `/chat` and `/api-status`.
 
-For Vercel with repository root selected, the root workspace runs `npm ci` and `npm run build`, producing root `dist`. With `frontend` selected as root, use its local build and `dist`. Both configurations include SPA fallback for `/chat` and `/api-status`.
+## Cloudflare Pages Direct Upload
 
-Set backend `CORS_ORIGINS` to the exact Pages/Vercel origin. Provider keys belong only in backend secrets. Production ignores development query-string API overrides.
+Set `VITE_API_BASE_URL` in `frontend/.env.local`, then run these commands from the repository root.
 
-Check `/chat`, direct navigation to `/api-status`, a small PDF upload, a cited answer, streaming, reset, history and exports from the real hosted frontend.
+```sh
+npm ci
+npm --prefix frontend run build
+```
+
+Upload `frontend/dist`. Changing the API origin requires a new build and upload. Once deployed, open `/api-status` and try a PDF upload and a cited answer from `/chat`.
