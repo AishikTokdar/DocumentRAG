@@ -9,7 +9,7 @@ def profiles() -> dict[str, str]:
     api = (ROOT / "backend/requirements-api.txt").read_text(encoding="utf-8").strip() + "\n"
     space = re.sub(r"(?m)^pydantic[<>=!~][^\n]*$", "pydantic==2.12.5", api)
     space = re.sub(r"(?m)^torch[<>=!~][^\n]*$", "torch==2.13.0", space)
-    space += "gradio[oauth,mcp]==6.32.0\nspaces==0.51.3\npillow==13.0.0\n"
+    space += "gradio[oauth,mcp]==6.33.0\nspaces==0.53.0\npillow==13.0.0\n"
     api_names = {re.split(r"[<>=!~\[\s]", line, maxsplit=1)[0] for line in api.splitlines()}
     dev_tools = []
     for line in (ROOT / "backend/requirements-dev.txt").read_text(encoding="utf-8").splitlines():
