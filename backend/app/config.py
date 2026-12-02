@@ -3,9 +3,10 @@ import os
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from dotenv import load_dotenv
-from pydantic import AliasChoices, Field, computed_field, model_validator
+from pydantic import AliasChoices, Field, HttpUrl, SecretStr, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -48,8 +49,6 @@ class AIProvider:
     def api_key(self) -> str | None:
         if self._api_key is None:
             self._api_key = os.getenv(self.api_key_env)
-            if not self._api_key and self.name == "openrouter":
-                self._api_key = os.getenv("OPENAI_API_KEY")
         return self._api_key
 
     @property
@@ -80,14 +79,10 @@ class Settings(BaseSettings):
     app_name: str = "DocumentRAG API"
     app_version: str = "2.0.0"
     debug: bool = False
-    openrouter_api_key: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("OPENROUTER_API_KEY", "OPENAI_API_KEY"),
-    )
-    openrouter_api_base: str = Field(
-        default="https://openrouter.ai/api/v1",
-        validation_alias=AliasChoices("OPENROUTER_API_BASE", "OPENAI_API_BASE"),
-    )
+    openrouter_api_key: str | None = None
+    openrouter_api_base: str = "https://openrouter.ai/api/v1"
+    allow_cross_provider_failover: bool = False
+    allowed_ai_providers: str = ",".join(PROVIDER_PRIORITY)
     groq_api_key: str | None = Field(
         default=None,
         validation_alias=AliasChoices("GROQ_API_KEY", "GROQ_API_KEYS"),
@@ -114,6 +109,7 @@ class Settings(BaseSettings):
     semantic_grounding: bool = True
     grounding_batch_claims: int = Field(default=8, ge=1, le=24)
     grounding_max_batches: int = Field(default=6, ge=1, le=8)
+    grounding_max_verification_calls: int = Field(default=24, ge=1, le=60)
     grounding_input_tokens: int = Field(default=6500, ge=512, le=16000)
     grounding_output_tokens: int = Field(default=1800, ge=256, le=4096)
     grounding_retry_attempts: int = Field(default=3, ge=0, le=10)
@@ -124,6 +120,7 @@ class Settings(BaseSettings):
     llm_max_attempts: int = Field(default=3, ge=1, le=6)
     llm_timeout_seconds: float = Field(default=30, ge=1, le=120)
     llm_request_deadline_seconds: float = Field(default=60, ge=1, le=180)
+    answer_turn_timeout_seconds: float = Field(default=150, ge=10, le=165)
     max_concurrent_requests: int = Field(default=4, ge=1, le=32)
     max_pdf_pages: int = Field(default=200, ge=1, le=1000)
     pdf_memory_limit_mb: int = Field(default=512, ge=128, le=4096)
@@ -131,8 +128,11 @@ class Settings(BaseSettings):
     max_document_chunks: int = Field(default=1000, ge=10, le=5000)
     trusted_proxy_ips: str = ""
     allowed_hosts: str = "localhost,127.0.0.1,[::1],testserver"
+    workspace_gateway_secret: Annotated[SecretStr, Field(min_length=32)] | None = None
+    moderation_url: HttpUrl | None = None
     telemetry_tunnel_dsn: str | None = None
     faiss_persist_dir: str = "faiss_index"
+    persist_document_indexes: bool = True
     max_vector_sessions: int = Field(default=64, ge=4, le=10_000)
     faiss_session_max_age_days: int = Field(default=3, ge=0, le=365)
     rate_limit_upload_per_minute: int = Field(default=8, ge=0, le=500)
@@ -158,6 +158,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def migrate_retired_default(self) -> "Settings":
+        if not self.enabled_provider_names.issubset(AI_PROVIDERS):
+            raise ValueError("ALLOWED_AI_PROVIDERS contains a provider outside the model catalog")
+        if self.moderation_url and (
+            self.moderation_url.host not in {"127.0.0.1", "[::1]"}
+            or self.moderation_url.username or self.moderation_url.password
+        ):
+            raise ValueError("MODERATION_URL must point to a loopback address without embedded credentials")
         provider = AI_PROVIDERS.get(self.default_provider)
         if provider is None or not provider_is_allowed(provider):
             self.default_provider = DEFAULT_PROVIDER
@@ -165,6 +172,10 @@ class Settings(BaseSettings):
         elif self.default_model not in provider.models:
             self.default_model = provider.models[0]
         return self
+
+    @property
+    def enabled_provider_names(self) -> set[str]:
+        return {name.strip().lower() for name in self.allowed_ai_providers.split(",") if name.strip()}
 
 @lru_cache
 def get_settings() -> Settings:
@@ -185,7 +196,7 @@ def get_all_provider_api_keys(provider_name: str, custom_key: str | None = None)
                 keys.append(k)
 
     pname = (provider_name or "").lower().strip()
-    if pname not in AI_PROVIDERS:
+    if pname not in settings.enabled_provider_names or pname not in AI_PROVIDERS:
         return []
     add_key_str(custom_key)
     if pname == "gemini":
@@ -203,7 +214,6 @@ def get_all_provider_api_keys(provider_name: str, custom_key: str | None = None)
         add_key_str(settings.openrouter_api_key)
         add_key_str(os.getenv("OPENROUTER_API_KEYS"))
         add_key_str(os.getenv("OPENROUTER_API_KEY"))
-        add_key_str(os.getenv("OPENAI_API_KEY"))
 
     return keys
 

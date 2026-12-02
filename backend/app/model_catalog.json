@@ -1,6 +1,6 @@
 {
-  "verified_on": "2026-11-03",
-  "default_model": "gemini-3.8-flash",
+  "verified_on": "2026-12-03",
+  "default_model": "gemini-4-hydrogen",
   "default_provider": "gemini",
   "providers": [
     {
@@ -11,6 +11,11 @@
       "documentation_url": "https://ai.google.dev/gemini-api/docs/pricing",
       "embedding_model": "gemini-embedding-001",
       "models": [
+        {
+          "id": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "preview": false
+        },
         {
           "id": "gemini-3.8-flash",
           "name": "Gemini 3.8 Flash",
@@ -77,9 +82,19 @@
           "preview": false
         },
         {
-          "id": "thinkingmachines/inkling-small:free",
-          "name": "Inkling Small Free",
+          "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+          "name": "Nemotron 3 Ultra Free",
           "preview": false
+        },
+        {
+          "id": "google/gemma-4-26b-a4b-it:free",
+          "name": "Gemma 4 26B A4B Free",
+          "preview": false
+        },
+        {
+          "id": "baidu/ernie-5.5-flash-preview:free",
+          "name": "ERNIE 5.5 Flash (Preview) Free",
+          "preview": true
         }
       ]
     }

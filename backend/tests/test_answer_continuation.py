@@ -6,9 +6,44 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 
 from app.config import AI_PROVIDERS
 from app.services.answer_continuation import LIMIT_NOTICE, continuation_messages
-from app.services.llm_service import LLMService
+from app.services.llm_service import LLMService, ProviderSafetyBlock, SAFETY_REFUSAL
 
 class ContinuationTests(unittest.TestCase):
+    def test_json_safety_block_does_not_try_a_fallback(self):
+        service = self.service()
+        safe = (AI_PROVIDERS["groq"], "fallback", "key", 5.0, "sig2", 2)
+        blocked = (AI_PROVIDERS["gemini"], "fixture", "key", 5.0, "sig1", 1)
+        with patch.object(service, "_attempts", return_value=iter((blocked, safe))):
+            with patch.object(service, "_build_llm_with_key") as build:
+                build.return_value.invoke.return_value = AIMessage(
+                    content="", response_metadata={"finish_reason": "content_filter"},
+                )
+                with self.assertRaises(ProviderSafetyBlock):
+                    service.generate_text("System", "Question", "Evidence", "fixture", "pdf_chat", 128)
+                build.assert_called_once()
+
+    def test_stream_withholds_all_text_when_provider_blocks_at_the_end(self):
+        service = self.service()
+        attempts = iter((
+            (AI_PROVIDERS["gemini"], "fixture", "key", 5.0, "sig1", 1),
+            (AI_PROVIDERS["groq"], "fallback", "key", 5.0, "sig2", 2),
+        ))
+
+        class Model:
+            async def astream(self, *args, **kwargs):
+                yield AIMessageChunk(content="Unfinalized answer")
+                yield AIMessageChunk(content="", response_metadata={"finish_reason": "content_filter"})
+
+        async def run():
+            return [event async for event in service.stream_answer_with_failover("Question", [], hybrid_mode=True)]
+
+        with patch.object(service, "_attempts", return_value=attempts):
+            with patch.object(service, "_build_llm_with_key", return_value=Model()) as build:
+                events = asyncio.run(run())
+                build.assert_called_once()
+                self.assertEqual(events[-1]["answer"], SAFETY_REFUSAL)
+                self.assertFalse(any(event["type"] == "token" for event in events))
+
     def test_a_model_stop_does_not_end_an_explicit_list_before_all_items(self):
         service = self.service()
         class Model:

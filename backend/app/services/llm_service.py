@@ -74,6 +74,47 @@ if not logger.handlers and not logging.getLogger().handlers:
 _cooldown_lock = threading.Lock()
 _cooldowns: dict[str, float] = {}
 VERIFICATION_PENDING = "Verification is still pending; retry this question to resume the remaining batches. This answer is incomplete."
+SAFETY_REFUSAL = "I can’t provide an answer to this request."
+_SAFETY_CODES = frozenset({
+    "blocked_by_safety", "content_filter", "content_filtered", "content_policy_violation",
+    "responsibleaipolicyviolation", "safety", "safety_violation",
+})
+
+
+class ProviderSafetyBlock(Exception):
+    """A provider explicitly blocked the request or response."""
+
+
+class VerificationBudgetExhausted(Exception):
+    """The next verification call belongs to a resumed turn."""
+
+
+def _is_safety_code(value: object) -> bool:
+    return isinstance(value, str) and value.casefold() in _SAFETY_CODES
+
+
+def _check_provider_message(message: Any) -> None:
+    if (
+        message.additional_kwargs.get("refusal")
+        or message.response_metadata.get("refusal")
+        or _is_safety_code(message.response_metadata.get("finish_reason"))
+        or _is_safety_code(message.response_metadata.get("block_reason"))
+        or isinstance(message.content, list) and any(
+            isinstance(block, dict) and block.get("type") == "refusal" for block in message.content
+        )
+    ):
+        raise ProviderSafetyBlock
+
+
+def _raise_for_safety_error(error: Exception) -> None:
+    if isinstance(error, ProviderSafetyBlock):
+        raise error
+    body = getattr(error, "body", None)
+    details = body.get("error", body) if isinstance(body, dict) else None
+    if _is_safety_code(getattr(error, "code", None)) or (
+        isinstance(details, dict) and any(_is_safety_code(details.get(field)) for field in ("code", "type", "reason"))
+    ):
+        raise ProviderSafetyBlock from None
 
 
 def _quota_cooldown(error: Exception) -> float:
@@ -213,7 +254,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
         return question
 
     def remember_turn(self, question: str, answer: str) -> None:
-        if VERIFICATION_PENDING in answer:
+        if VERIFICATION_PENDING in answer or answer == SAFETY_REFUSAL:
             return  # Keep follow-up resolution stable when the same question resumes its draft.
         with self._conversation_lock:
             self._history.append((question[:2000], answer[:1200]))
@@ -221,9 +262,9 @@ Return ONLY the repaired answer with proper [E#] citations."""
 
     def _cache_key(self, question: str, docs: list[Document], model: str | None, hybrid: bool) -> str:
         return hashlib.sha256(json.dumps([
-            "document-grounding-v5", question, self._format_docs(docs), model or self.model,
+            "document-grounding-v6", question, self._format_docs(docs), model,
             hybrid, self.settings.followup_max_tokens, self.settings.report_max_tokens,
-            self.settings.semantic_grounding,
+            self.settings.semantic_grounding, self.settings.allow_cross_provider_failover,
         ], sort_keys=True).encode()).hexdigest()
 
     def _remember_answer(self, key: str, answer: str, model: str, warnings: list[str],
@@ -265,9 +306,9 @@ Return ONLY the repaired answer with proper [E#] citations."""
             else provider.base_url,
             api_key=SecretStr(api_key),
             model=model_id,
-            temperature=None if provider.name == "gemini" and model_id.startswith("gemini-3") else self.settings.temperature,
+            temperature=None if provider.name == "gemini" and model_id.startswith(("gemini-3", "gemini-4")) else self.settings.temperature,
             reasoning_effort="low" if (
-                (provider.name == "gemini" and model_id.startswith("gemini-3"))
+                (provider.name == "gemini" and model_id.startswith(("gemini-3", "gemini-4")))
                 or (provider.name == "groq" and model_id.startswith("openai/gpt-oss-"))
             ) else None,
             **token_options,
@@ -279,17 +320,24 @@ Return ONLY the repaired answer with proper [E#] citations."""
     def _llm_attempt_sequence(self, preferred_model: str | None) -> list[tuple[AIProvider, str]]:
         ordered = [AI_PROVIDERS[name] for name in PROVIDER_PRIORITY if name in AI_PROVIDERS]
         ordered.extend(p for p in AI_PROVIDERS.values() if p not in ordered)
-        preferred = next((p for p in ordered if preferred_model in p.models), None)
-        if preferred:
-            ordered = [preferred] + [p for p in ordered if p is not preferred]
+        requested_model = preferred_model or self.model
+        preferred = next((p for p in ordered if requested_model in p.models), None)
+        if preferred_model is not None and preferred is None:
+            return []
+        if preferred_model is None and (preferred is None or not self._resolve_llm_api_keys(preferred)):
+            preferred = next((p for p in ordered if self._resolve_llm_api_keys(p)), None)
+        if preferred is None:
+            return []
+        ordered.remove(preferred)
+        ordered = [preferred, *ordered] if self.settings.allow_cross_provider_failover else [preferred]
         sequence: list[tuple[AIProvider, str]] = []
         for p in ordered:
             if self._resolve_llm_api_keys(p):
                 sequence.append(
                     (
                         p,
-                        preferred_model
-                        if p is preferred and preferred_model is not None
+                        requested_model
+                        if p is preferred and requested_model in p.models
                         else p.models[0],
                     )
                 )
@@ -305,7 +353,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
             deadline = time.monotonic() + self.settings.llm_request_deadline_seconds
         primary: list[tuple[AIProvider, str, str]] = []
         additional: list[tuple[AIProvider, str, str]] = []
-        for provider, model_id in self._llm_attempt_sequence(model or self.model):
+        for provider, model_id in self._llm_attempt_sequence(model):
             keys = self._resolve_llm_api_keys(provider)
             if keys:
                 primary.append((provider, model_id, keys[0]))
@@ -370,8 +418,10 @@ Return ONLY the repaired answer with proper [E#] citations."""
     ) -> tuple[str, str, list[str]]:
         messages = self._messages(system, question, evidence)
         allowance = self.settings.llm_request_deadline_seconds
-        if feature == "pdf_chat" and self.settings.semantic_grounding:
-            allowance *= 0.75  # Reserve time for evidence verification within the same request budget.
+        if feature == "pdf_chat":
+            allowance = min(allowance, self.settings.answer_turn_timeout_seconds)
+            if self.settings.semantic_grounding:
+                allowance *= 0.75
         deadline = deadline if deadline is not None else time.monotonic() + allowance
         for provider, model_id, key, timeout, signature, attempt in self._attempts(model, deadline=deadline):
             answer = ""
@@ -391,6 +441,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                             request, config={"callbacks": [UsageLogger(feature, provider.name, model_id, attempt)]},
                         )
                     except Exception as interruption:
+                        _raise_for_safety_error(interruption)
                         if not answer or not _recoverable_interruption(interruption):
                             raise
                         remaining = deadline - time.monotonic()
@@ -401,6 +452,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                         response = llm.invoke(
                             request, config={"callbacks": [UsageLogger(feature, provider.name, model_id, attempt)]},
                         )
+                    _check_provider_message(response)
                     if not isinstance(response.content, str) or not response.content.strip():
                         raise ValueError("Provider returned no text")
                     addition = response.content if part == 0 else new_continuation_text(answer, response.content)
@@ -413,6 +465,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 warnings.append(LIMIT_NOTICE)
                 return answer, model_id, warnings
             except Exception as exc:
+                _raise_for_safety_error(exc)
                 self._failure(provider, model_id, signature, exc)
                 if answer:
                     return answer, model_id, [*warnings, FAILURE_NOTICE]
@@ -532,6 +585,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
         stalled: list[Claim] = [claim for claim in claims if claim.id in context_gaps]
         batch_size = self.settings.grounding_batch_claims
         batch_number = 0
+        calls_left = self.settings.grounding_max_verification_calls
 
         def publish(message: str, preview: bool = False) -> None:
             if progress is None:
@@ -543,7 +597,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 )
             progress(message, rendered)
 
-        while pending and time.monotonic() < deadline:
+        while pending and calls_left and time.monotonic() < deadline:
             batch: list[Claim] = []
             while pending and len(batch) < batch_size:
                 candidate = [*batch, pending[0]]
@@ -560,6 +614,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
             publish(f"Verifying answer, batch {batch_number} ({len(accepted) + len(rejected)}/{len(claims)} checks complete).")
             retry: list[Claim] = []
             try:
+                calls_left -= 1
                 response, _, judge_warnings = self.generate_text(
                     JUDGE_PROMPT, "Verify these claims against their cited passages.", judge_payload(batch, sources),
                     model, "grounding_judge", self.settings.grounding_output_tokens,
@@ -571,6 +626,8 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 rejected.update(rejected_claims(response, batch))
                 accepted.difference_update(rejected)
                 retry = [claim for claim in batch if claim.id not in accepted | rejected]
+            except ProviderSafetyBlock:
+                raise
             except Exception as exc:
                 logger.warning("Semantic grounding batch deferred error_type=%s", type(exc).__name__)
                 retry = batch
@@ -587,7 +644,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                     else:
                         stalled.append(claim)
                 pending.extend(eligible)
-                if eligible:
+                if eligible and calls_left:
                     attempt = min(attempts[claim.id] for claim in eligible)
                     delay = min(15.0, 0.5 * 2 ** (attempt - 1))
                     with _cooldown_lock:
@@ -610,6 +667,10 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 publish("Recovering evidence and checking corrected claims; confirmed content is retained.", preview=True)
 
             def generate_recovery(system: str, question: str, data: str) -> str:
+                nonlocal calls_left
+                if calls_left == 0:
+                    raise VerificationBudgetExhausted
+                calls_left -= 1
                 recovery_progress()
                 response, _, _ = self.generate_text(
                     system, question, data, model, "grounding_recovery", self.settings.grounding_output_tokens,
@@ -618,7 +679,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 return response
 
             for recovery_attempt in range(self.settings.grounding_retry_attempts + 1):
-                if time.monotonic() >= deadline:
+                if calls_left == 0 or time.monotonic() >= deadline:
                     break
                 try:
                     metrics = recover_claims(
@@ -630,11 +691,15 @@ Return ONLY the repaired answer with proper [E#] citations."""
                         deadline=deadline, progress=recovery_progress,
                     )
                     logger.info("grounding_recovery_metrics %s", json.dumps(metrics))
+                except ProviderSafetyBlock:
+                    raise
+                except VerificationBudgetExhausted:
+                    break
                 except Exception as exc:
                     logger.warning("Claim recovery deferred error_type=%s", type(exc).__name__)
                 if all(claim.id in accepted | recovery.done for claim in claims):
                     break
-                if recovery_attempt >= self.settings.grounding_retry_attempts:
+                if calls_left == 0 or recovery_attempt >= self.settings.grounding_retry_attempts:
                     break
                 recovery_progress()
                 delay = min(15.0, 0.5 * 2 ** recovery_attempt)
@@ -693,7 +758,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 while len(self._pending_drafts) > 4:
                     self._pending_drafts.popitem(last=False)
         answer = self._semantic_check(answer, docs, hybrid, model,
-                                      max(deadline, time.monotonic() + self.settings.grounding_completion_timeout_seconds),
+                                      min(deadline, time.monotonic() + self.settings.grounding_completion_timeout_seconds),
                                       warnings, progress, recovery_question=question)
         citations.clear()
         citations.update(format_evidence(docs)[1])
@@ -745,6 +810,8 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 max_tokens,
                 deadline=deadline,
             )
+        except ProviderSafetyBlock:
+            raise
         except Exception as exc:
             logger.warning("Grounding self-correction repair failed error_type=%s", type(exc).__name__)
             return raw_answer, model or "unknown", []
@@ -758,6 +825,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
         original_question: str | None = None,
     ) -> tuple[str, str, float, list[str]]:
         start = time.monotonic()
+        deadline = start + self.settings.answer_turn_timeout_seconds
         intent_question = original_question if original_question is not None else question
         docs = fit_evidence(context_docs, self.settings.context_token_budget)
         if not docs and not hybrid_mode:
@@ -771,16 +839,21 @@ Return ONLY the repaired answer with proper [E#] citations."""
         evidence, citations = format_evidence(docs)
         system, max_tokens, preserve_blocks = self._document_prompt(intent_question, docs, hybrid_mode)
         pending_draft = self._pending_draft(key)
-        if pending_draft:
-            answer, used, warnings = pending_draft
-        else:
-            answer, used, warnings = self.generate_text(
-                system, question, evidence, model, "pdf_chat", max_tokens,
+        try:
+            if pending_draft:
+                answer, used, warnings = pending_draft
+            else:
+                answer, used, warnings = self.generate_text(
+                    system, question, evidence, model, "pdf_chat", max_tokens,
+                )
+            answer, finalized_model = self._finalize_answer(
+                question, answer, citations, docs, hybrid_mode, preserve_blocks, used, max_tokens,
+                deadline, warnings, cache_key=key,
             )
-        answer, finalized_model = self._finalize_answer(
-            question, answer, citations, docs, hybrid_mode, preserve_blocks, used, max_tokens,
-            start + self.settings.llm_request_deadline_seconds, warnings, cache_key=key,
-        )
+        except ProviderSafetyBlock:
+            self._discard_draft(key)
+            context_docs.clear()
+            return SAFETY_REFUSAL, "none", time.monotonic() - start, []
         used = finalized_model or used
         context_docs[:] = docs  # Keep recovered citations and snippets available to the assembler.
         logger.info("llm_grounding feature=pdf_chat accepted=%s", not answer.startswith("I cannot"))
@@ -797,12 +870,11 @@ Return ONLY the repaired answer with proper [E#] citations."""
         hybrid_mode: bool = False,
         original_question: str | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
-        deadline = time.monotonic() + self.settings.llm_request_deadline_seconds
+        deadline = time.monotonic() + self.settings.answer_turn_timeout_seconds
         intent_question = original_question if original_question is not None else question
         docs = fit_evidence(context_docs, self.settings.context_token_budget)
         if not docs and not hybrid_mode:
             answer = "I cannot find sufficient evidence in the document."
-            yield {"type": "token", "content": answer}
             yield {"type": "complete", "model_used": "none", "answer": answer}
             return
         key = self._cache_key(question, docs, model, hybrid_mode)
@@ -818,8 +890,13 @@ Return ONLY the repaired answer with proper [E#] citations."""
         pending_draft = self._pending_draft(key)
         yield {"type": "status", "stage": "generate", "message": "Continuing pending verification…" if pending_draft else "Writing the answer…"}
         events = self._draft_events(pending_draft) if pending_draft else self.stream_text(messages, model, "pdf_chat_stream", max_tokens)
-        async for event in events:
-            if event.get("type") == "complete":
+        try:
+            async for event in events:
+                if event.get("type") == "token":
+                    continue
+                if event.get("type") != "complete":
+                    yield event
+                    continue
                 yield {"type": "status", "stage": "verify", "message": "Checking citations…"}
                 warnings = event.setdefault("warnings", [])
                 raw_answer = event["answer"]
@@ -832,7 +909,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                     if update["type"] == "verified_complete":
                         final_answer, finalized_model = update["answer"], update["model_used"]
                     else:
-                        yield update
+                        yield {k: v for k, v in update.items() if k != "verified_answer"}
                 event["answer"] = final_answer
                 event["model_used"] = finalized_model or event.get("model_used")
                 logger.info("llm_grounding feature=pdf_chat_stream accepted=%s", not event["answer"].startswith("I cannot"))
@@ -840,7 +917,15 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 self._remember_answer(key, event["answer"], event["model_used"], event.get("warnings", []), docs)
                 if event.get("warnings"):
                     event["answer"] += "\n\n> " + " ".join(event["warnings"])
-            yield event
+                yield event
+        except ProviderSafetyBlock:
+            self._discard_draft(key)
+            context_docs.clear()
+            yield {"type": "complete", "model_used": "none", "answer": SAFETY_REFUSAL}
+
+    def _discard_draft(self, key: str) -> None:
+        with self._conversation_lock:
+            self._pending_drafts.pop(key, None)
 
     async def _stream_finalization(
         self, question: str, answer: str, citations: dict[str, str], docs: list[Document],
@@ -892,7 +977,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
     async def stream_text(
         self, messages: list, model: str | None, feature: str, max_tokens: int
     ) -> AsyncGenerator[dict[str, Any], None]:
-        allowance = self.settings.llm_request_deadline_seconds
+        allowance = min(self.settings.llm_request_deadline_seconds, self.settings.answer_turn_timeout_seconds)
         if feature == "pdf_chat_stream" and self.settings.semantic_grounding:
             allowance *= 0.75
         deadline = time.monotonic() + allowance
@@ -923,6 +1008,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                                 messages if not answer else continuation_messages(messages, answer),
                                 config={"callbacks": [UsageLogger(feature, provider.name, model_id, attempt)]},
                             ):
+                                _check_provider_message(chunk)
                                 finish_reason = chunk.response_metadata.get("finish_reason", finish_reason)
                                 if isinstance(chunk.content, str) and chunk.content:
                                     segment += chunk.content
@@ -930,6 +1016,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                                         emitted = True
                                         yield {"type": "token", "content": chunk.content, "model_used": model_id}
                     except Exception as interruption:
+                        _raise_for_safety_error(interruption)
                         addition = segment if not answer else new_continuation_text(answer, segment)
                         answer += addition
                         if part and addition:
@@ -962,6 +1049,7 @@ Return ONLY the repaired answer with proper [E#] citations."""
                 yield {"type": "complete", "model_used": model_id, "answer": answer, "warnings": warnings}
                 return
             except Exception as exc:
+                _raise_for_safety_error(exc)
                 self._failure(provider, model_id, signature, exc)
                 if emitted:
                     yield {"type": "complete", "model_used": model_id, "answer": answer,

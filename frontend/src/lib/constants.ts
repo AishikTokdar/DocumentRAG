@@ -92,7 +92,7 @@ export const FEATURES = [
   {
     title: "Real-time Streaming",
     description:
-      "Watch answers appear token-by-token via Server-Sent Events with a blinking cursor animation.",
+      "Follow live progress while DocumentRAG prepares and checks the answer.",
   },
   {
     title: "5-Provider Failover",
