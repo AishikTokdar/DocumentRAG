@@ -84,7 +84,31 @@ class SiblingSyncTests(unittest.TestCase):
             with patch("app.routes.health.FRONTEND_INDEX", index):
                 client = TestClient(create_app())
                 self.assertIn("text/html", client.get("/").headers["content-type"])
+                for route in ("/chat", "/api-status", "/about", "/privacy", "/terms"):
+                    with self.subTest(route=route):
+                        response = client.get(route)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertIn("<title>DocumentRAG</title>", response.text)
+                self.assertEqual(client.get("/missing.js").status_code, 404)
                 self.assertEqual(client.get("/health").json()["status"], "healthy")
+
+    def test_api_only_root_shows_usage_dashboard(self):
+        from app.main import create_app
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory) / "index.html"
+            with (
+                patch("app.routes.health.FRONTEND_INDEX", index),
+                patch("app.routes.runtime_summary.read_counters", return_value=(1234, 567)),
+            ):
+                client = TestClient(create_app())
+                response = client.get("/")
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("text/html", response.headers["content-type"])
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertIn("<dt>Successful uploads</dt><dd>1,234</dd>", response.text)
+                self.assertIn("<dt>Completed answers</dt><dd>567</dd>", response.text)
+                self.assertIn('href="./docs"', response.text)
+                self.assertEqual(client.head("/").status_code, 200)
 
     def test_citation_variants_keep_unknown_ids_invalid(self):
         docs = [Document(page_content="The notice period is 12 days.")]

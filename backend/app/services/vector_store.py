@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import faiss
+import numpy as np
 from langchain_community.docstore.in_memory import InMemoryDocstore
 
 os.environ["OMP_NUM_THREADS"] = "1"
@@ -63,8 +65,10 @@ class VectorStoreService:
         self._hybrid: HybridIndex | None = None
         self._read_state: tuple[FAISS, HybridIndex] | None = None
         self._corpus_id: str | None = None
+        self.last_accessed_at = time.time()
 
-        self._try_load_from_disk()
+        if self.settings.persist_document_indexes:
+            self._try_load_from_disk()
 
     @property
     def session_id(self) -> str:
@@ -107,6 +111,9 @@ class VectorStoreService:
         return self.disk_path_for_session(self._session_id)
 
     def touch_retention(self) -> None:
+        self.last_accessed_at = time.time()
+        if not self.settings.persist_document_indexes:
+            return
         path = Path(self._persist_path())
         try:
             if self.is_ready and not self._retired and not path.is_symlink() and path.is_dir():
@@ -121,20 +128,23 @@ class VectorStoreService:
         if not manifest.is_file():
             return
         try:
-            if (
-                manifest.stat().st_size > _MAX_MANIFEST_BYTES
-                or (path / "index.faiss").stat().st_size > _MAX_INDEX_BYTES
-            ):
+            if manifest.stat().st_size > _MAX_MANIFEST_BYTES:
                 return
             data = json.loads(manifest.read_text(encoding="utf-8"))
-            if data.get("schema_version") not in (1, 2):
+            if not isinstance(data, dict) or data.get("schema_version") not in (1, 2, 3):
+                return
+            index_hash = data["index_sha256"]
+            if not isinstance(index_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", index_hash):
+                return
+            index_path = path / (f"index-{index_hash}.faiss" if data["schema_version"] == 3 else "index.faiss")
+            if index_path.stat().st_size > _MAX_INDEX_BYTES:
                 return
             if len(data["documents"]) > self.settings.max_document_chunks:
                 return
             if data.get("chunk_tokens") != self.settings.embedding_chunk_tokens or data.get("overlap_tokens") != self.settings.embedding_overlap_tokens:
                 return
-            index_bytes = (path / "index.faiss").read_bytes()
-            if hashlib.sha256(index_bytes).hexdigest() != data["index_sha256"]:
+            index_bytes = index_path.read_bytes()
+            if hashlib.sha256(index_bytes).hexdigest() != index_hash:
                 return
             spec = data["embedding"]
             if spec["provider"] == "local":
@@ -151,7 +161,7 @@ class VectorStoreService:
                 if candidate is None:
                     return
                 emb = self._make_embeddings(*candidate)
-            index = faiss.read_index(str(path / "index.faiss"))
+            index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype=np.uint8))
             if index.d != data.get("dimensions"):
                 return
             documents = {}
@@ -161,10 +171,14 @@ class VectorStoreService:
                     metadata["parent_content"] = data["parents"][value["parent_ref"]]
                 documents[key] = Document(page_content=value["page_content"], metadata=metadata)
             mapping = {int(key): value for key, value in data["mapping"].items()}
+            if index.ntotal != len(mapping) or len(mapping) != len(documents):
+                return
+            if any(mapping.get(position) not in documents for position in range(index.ntotal)):
+                return
             self.vectorstore = FAISS(emb, index, InMemoryDocstore(documents), mapping)
             self.embeddings = emb
             self._embedding_spec = spec
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
             logger.warning("Session index could not be safely restored; upload documents again")
 
     def save_to_disk(self, store: FAISS | None = None, spec: dict[str, str] | None = None) -> None:
@@ -196,14 +210,16 @@ class VectorStoreService:
                 documents[key] = value
             if len(documents) > self.settings.max_document_chunks:
                 raise ValueError("Documents exceed the indexing limit")
+            index_hash = hashlib.sha256((temp / "index.faiss").read_bytes()).hexdigest()
+            index_path = path / f"index-{index_hash}.faiss"
             data = {
-                "schema_version": 2,
+                "schema_version": 3,
                 "dimensions": store.index.d,
                 "normalization": "unit",
                 "chunk_tokens": self.settings.embedding_chunk_tokens,
                 "overlap_tokens": self.settings.embedding_overlap_tokens,
                 "embedding": spec,
-                "index_sha256": hashlib.sha256((temp / "index.faiss").read_bytes()).hexdigest(),
+                "index_sha256": index_hash,
                 "mapping": store.index_to_docstore_id,
                 "parents": parents,
                 "documents": documents,
@@ -216,8 +232,21 @@ class VectorStoreService:
                     if size > _MAX_MANIFEST_BYTES:
                         raise ValueError("Document metadata exceeds the storage limit")
                     manifest.write(encoded)
-            os.replace(temp / "index.faiss", path / "index.faiss")
-            os.replace(temp / "metadata.json", path / "metadata.json")
+            # Publish the manifest last so a failed replacement leaves the prior corpus readable.
+            was_present = index_path.exists()
+            os.replace(temp / "index.faiss", index_path)
+            try:
+                os.replace(temp / "metadata.json", path / "metadata.json")
+            except OSError:
+                if not was_present:
+                    index_path.unlink(missing_ok=True)
+                raise
+            for old_index in path.glob("index*.faiss"):
+                if old_index != index_path:
+                    try:
+                        old_index.unlink()
+                    except OSError:
+                        logger.warning("Could not remove a superseded index")
 
     def prepare_documents(self, documents: list[Document]):
         if self._retired:
@@ -239,12 +268,14 @@ class VectorStoreService:
     def publish_documents(self, prepared) -> None:
         store, emb, spec, hybrid = prepared
         with self._write_lock:
-            self.save_to_disk(store, spec)
+            if self.settings.persist_document_indexes:
+                self.save_to_disk(store, spec)
             self.vectorstore, self.embeddings, self._embedding_spec = store, emb, spec
             self._hybrid = hybrid
             self._read_state = (store, hybrid)
             self._corpus_id = None
             self.chat_service = None
+            self.last_accessed_at = time.time()
 
     def create_from_documents(self, documents: list[Document]) -> int:
         with self.operation_lock:

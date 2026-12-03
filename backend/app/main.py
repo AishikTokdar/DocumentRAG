@@ -21,9 +21,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import MAX_PDF_FILES, get_settings
 from .routes import chat_router, health_router, runtime_summary_router, tunnel_router, upload_router
+from .routes import health as health_routes
 from .routes.upload import set_services as set_upload_services
 from .services.body_limits import BodyLimitMiddleware
-from .services.faiss_session_cleanup import prune_stale_session_indexes
+from .services.faiss_session_cleanup import maintain_session_retention, prune_stale_session_indexes
 from .services.pdf_processor import PDFProcessor
 from .services.response_headers import ResponseHeadersMiddleware
 from .services.session_vector_registry import SessionVectorRegistry
@@ -52,7 +53,8 @@ async def lifespan(app: FastAPI):
         print("Rate limits: disabled")
     print("API ready!")
 
-    yield
+    with maintain_session_retention(vector_registry):
+        yield
 
     print("Shutting down...")
 
@@ -71,7 +73,7 @@ tags_metadata = [
     },
     {
         "name": "Runtime Summary & Metrics",
-        "description": "View provider health metrics, success/failure counts, and model availability dashboards.",
+        "description": "View provider status, aggregate upload and answer counts, and runtime settings.",
     },
     {
         "name": "Oversight & Monitoring",
@@ -91,7 +93,7 @@ This service supports multi-document PDF indexing, local zero-key CPU embeddings
 
 ### Key Capabilities:
 * **PDF Ingestion** (`POST /upload`): Upload up to {MAX_PDF_FILES} PDF files (cumulative size <= 50 MB).
-* **Real-Time Streaming** (`POST /ask/stream`): Server-Sent Events (SSE) token-by-token streaming responses.
+* **Live Answer Progress** (`POST /ask/stream`): Server-Sent Events (SSE) for processing status and the finalized answer.
 * **JSON Query** (`POST /ask`): Non-streaming JSON answer with source citations.
 * **Multi-Model Support** (`GET /models`): a curated free-tier model catalogue across Google Gemini, Groq, and OpenRouter.
 * **Knowledge Modes**: `Hybrid Brain` (synthesized world knowledge) vs `Strict to Source` (strict document citations).
@@ -134,8 +136,8 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
     app.include_router(tunnel_router)
 
-    static_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static")
-    if os.path.exists(static_dir):
+    static_dir = health_routes.FRONTEND_INDEX.parent
+    if static_dir.is_dir():
         from fastapi.staticfiles import StaticFiles
         from starlette.exceptions import HTTPException
 
@@ -144,7 +146,9 @@ def create_app() -> FastAPI:
                 try:
                     return await super().get_response(path, scope)
                 except HTTPException as exc:
-                    if exc.status_code == 404 and scope["method"] in {"GET", "HEAD"} and path in {"chat", "api-status"}:
+                    if exc.status_code == 404 and scope["method"] in {"GET", "HEAD"} and path in {
+                        "chat", "api-status", "about", "privacy", "terms"
+                    }:
                         return await super().get_response("index.html", scope)
                     raise
 

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DocumentRAG Backend</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #f5f4ef; --surface: #fffefa; --line: #dddcd3; --ink: #20241f; --muted: #575e54;
+      --hero: #22362c; --hero-ink: #f7faf5; --hero-muted: #dae8dc; --accent: #c9f1be;
+      --ready-bg: #e3efdf; --ready-ink: #28532d; --focus: #347844;
+      font: 1rem/1.5 system-ui, sans-serif; background: var(--canvas); color: var(--ink);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: #171b18; --surface: #212822; --line: #3c463d; --ink: #f3f5ee; --muted: #bcc7b9;
+        --ready-bg: #2b4533; --ready-ink: #b9e7b0; --focus: #a3db9b;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(68rem, calc(100% - 2rem)); margin: clamp(1rem, 5vw, 3.5rem) auto; }
+    h1, h2, p, dl, dd { margin: 0; }
+    h1 { font-size: clamp(2rem, 5vw, 3.5rem); line-height: 1.07; letter-spacing: -.05em; }
+    h2 { font-size: 1.2rem; letter-spacing: -.02em; }
+    a:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+    .hero { background: var(--hero); color: var(--hero-ink); border-radius: 1rem; padding: clamp(1.25rem, 4vw, 2.5rem); }
+    .hero-meta, nav { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+    .hero-meta { justify-content: space-between; margin-bottom: 1.4rem; font-size: .85rem; color: var(--hero-muted); }
+    .online, .provider-state { display: inline-flex; align-items: center; gap: .45rem; border-radius: 2rem; padding: .23rem .65rem; font-size: .8rem; font-weight: 650; }
+    .online { color: var(--hero); background: var(--accent); }
+    .online::before { content: ""; width: .45rem; height: .45rem; border-radius: 100%; background: currentColor; }
+    .hero p { color: var(--hero-muted); margin-top: .6rem; }
+    nav { margin-top: 1.35rem; }
+    nav a { padding: .5rem .83rem; border: 1px solid #809187; border-radius: .45rem; color: var(--hero-ink); text-decoration: none; font-size: .875rem; }
+    nav a:hover { text-decoration: underline; text-underline-offset: .2em; }
+    nav a:focus-visible { outline-color: var(--accent); }
+    nav .primary { color: var(--hero); background: var(--accent); border-color: var(--accent); font-weight: 700; }
+    .section-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .4rem .85rem; margin-bottom: .75rem; }
+    .usage { margin-top: 1.6rem; }
+    .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; }
+    .metrics div, .panel { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; padding: clamp(.95rem, 2.3vw, 1.35rem); }
+    .metrics dt { color: var(--muted); font-weight: 650; font-size: .88rem; }
+    .metrics dd { margin-top: .3rem; font-size: clamp(1.65rem, 4.2vw, 2.75rem); font-weight: 750; line-height: 1.15; letter-spacing: -.04em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .note { color: var(--muted); font-size: .85rem; }
+    .usage > .note { margin-top: .65rem; }
+    .detail { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: .8rem; margin-top: 1.35rem; }
+    .panel h2 { margin-bottom: .55rem; }
+    .panel .note { margin-top: .75rem; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
+    th, td { padding: .66rem 0; }
+    thead { color: var(--muted); font-size: .8rem; }
+    tbody tr, .settings > div + div { border-top: 1px solid var(--line); }
+    tbody th { font-weight: 650; padding-right: .75rem; }
+    td, thead th:last-child { text-align: right; }
+    .provider-state { background: var(--canvas); color: var(--muted); text-align: left; }
+    .provider-state.is-ready { background: var(--ready-bg); color: var(--ready-ink); }
+    .settings > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .2rem .75rem; padding: .63rem 0; font-size: .9rem; }
+    .settings dt { color: var(--muted); }
+    .settings dd { font-weight: 650; overflow-wrap: anywhere; }
+    @media (max-width: 44rem) { .detail { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 36rem) { .metrics { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <div class="hero-meta"><span class="online">API online</span><span>Version $version</span></div>
+      <h1>DocumentRAG Backend</h1>
+      <p>PDF indexing, document search, and cited answers.</p>
+      <nav aria-label="Backend links">
+        <a class="primary" href="./docs">API documentation</a>
+        <a href="./health">Health check</a>
+        <a href="./runtime-summary">Metrics JSON</a>
+      </nav>
+    </header>
+
+    <section class="usage" aria-labelledby="usage-title">
+      <div class="section-top">
+        <h2 id="usage-title">Deployment usage</h2>
+        <a class="note" href="./">Refresh metrics</a>
+      </div>
+      <dl class="metrics">
+        <div><dt>Successful uploads</dt><dd>$uploads</dd></div>
+        <div><dt>Completed answers</dt><dd>$answers</dd></div>
+        <div><dt>Providers ready</dt><dd>$ready of $provider_count</dd></div>
+      </dl>
+      <p class="note">Each successful upload request counts once, even when it includes several PDFs.</p>
+    </section>
+
+    <div class="detail">
+      <section class="panel" aria-labelledby="providers-title">
+        <h2 id="providers-title">Provider status</h2>
+        <table aria-labelledby="providers-title">
+          <thead><tr><th scope="col">Provider</th><th scope="col">Status</th></tr></thead>
+          <tbody>$providers</tbody>
+        </table>
+        <p class="note">Readiness reflects configuration and failures observed during use.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="configuration-title">
+        <h2 id="configuration-title">Service configuration</h2>
+        <dl class="settings">
+          <div><dt>Default model</dt><dd>$model</dd></div>
+          <div><dt>Embeddings</dt><dd>$embedding_mode</dd></div>
+          <div><dt>Upload rate limit</dt><dd>$upload_limit</dd></div>
+          <div><dt>Answer rate limit</dt><dd>$answer_limit</dd></div>
+        </dl>
+        <p class="note">Request limits apply per IP.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -18,7 +18,8 @@ from ..agents.base_agent import AgentResult
 from ..agents.pipeline import AgentPipeline
 from ..models import AnswerResponse, QuestionRequest
 from ..services.ip_rate_limit import check_ask_rate_limit
-from ..services.llm_service import LLMService
+from ..services.llm_service import SAFETY_REFUSAL, LLMService
+from ..services.moderation import content_allowed
 from ..services.request_limits import run_bounded_worker
 from ..services.usage_counters import increment_chat_completions
 from ..services.vector_store import VectorStoreService
@@ -54,13 +55,11 @@ async def ask_question(
     vector_service: VectorStoreService = Depends(get_vector_service),
     llm_service: LLMService = Depends(get_llm_service),
 ):
-    if not vector_service.is_ready:
-        raise HTTPException(
-            status_code=400,
-            detail="No PDF has been loaded. Please upload a PDF first.",
-        )
+    require_current_corpus(vector_service, request.corpus_id)
 
     try:
+        if not await content_allowed(request.question, "question"):
+            return AnswerResponse(answer=SAFETY_REFUSAL, model_used="none")
         pipeline = AgentPipeline(vector_service, llm_service)
         result = await run_bounded_worker(partial(
             pipeline.run,
@@ -77,11 +76,16 @@ async def ask_question(
                 detail="Failed to generate answer. Please try again shortly.",
             )
 
-        llm_service.remember_turn(request.question, result.answer or "")
+        answer = result.answer or ""
+        if answer == SAFETY_REFUSAL or not await content_allowed(
+            answer, "answer", sources=result.sources, source_details=result.source_details,
+        ):
+            return AnswerResponse(answer=SAFETY_REFUSAL, model_used="none")
+        llm_service.remember_turn(request.question, answer)
         increment_chat_completions()
 
         return AnswerResponse(
-            answer=result.answer or "",
+            answer=answer,
             model_used=result.model_used,
             processing_time=result.processing_time,
             sources=result.sources,
@@ -116,6 +120,9 @@ async def _stream_pipeline(
     yield sse("status", {"stage": "starting", "message": "Finding relevant passages…"})
 
     try:
+        if not await content_allowed(original_question, "question"):
+            yield sse("done", {"answer": SAFETY_REFUSAL, "model_used": "none"})
+            return
         pipeline = AgentPipeline(vector_service, llm_service)
         context: dict = {
             "question": question,
@@ -162,7 +169,7 @@ async def _stream_pipeline(
             return
 
         stream_question, optimised_chunks = optimised_pair
-        answer = ""
+        answer = None
         model_used = None
         stream_warnings: list[str] = list(context.get("warnings", []))
         async for event in llm_service.stream_answer_with_failover(
@@ -173,24 +180,22 @@ async def _stream_pipeline(
             original_question=original_question,
         ):
             if event.get("type") == "status":
-                yield sse("status", event)
+                yield sse("status", {"stage": event.get("stage"), "message": event.get("message")})
             elif event.get("type") == "warning":
                 msg = event.get("message", "")
                 if msg:
                     stream_warnings.append(msg)
                     yield sse("warning", {"message": msg})
-            elif event.get("type") == "token":
-                content = event.get("content", "")
-                answer += content
-                yield sse("token", {"content": content})
             elif event.get("type") == "complete":
                 model_used = event.get("model_used")
-                answer = event.get("answer", answer)
+                answer = event.get("answer")
                 if event.get("warnings"):
                     for w in event.get("warnings") or []:
                         if w not in stream_warnings:
                             stream_warnings.append(w)
 
+        if not isinstance(answer, str):
+            raise RuntimeError("The model stream ended without a final answer")
         context["model_used"] = model_used
         context["answer_length"] = len(answer)
         context["warnings"] = stream_warnings
@@ -211,13 +216,18 @@ async def _stream_pipeline(
             yield sse("error", {"message": "The response could not be completed. Please retry."})
             return
 
+        answer = assembled.get("answer", answer)
+        if answer == SAFETY_REFUSAL or not await content_allowed(
+            answer, "answer", sources=assembled.get("sources"), source_details=assembled.get("source_details"),
+        ):
+            yield sse("done", {"answer": SAFETY_REFUSAL, "model_used": "none"})
+            return
         increment_chat_completions()
-
-        llm_service.remember_turn(original_question, assembled.get("answer", answer))
+        llm_service.remember_turn(original_question, answer)
         yield sse(
             "done",
             {
-                "answer": assembled.get("answer", answer),
+                "answer": answer,
                 "model_used": assembled.get("model_used") or context.get("model_used"),
                 "processing_time": round(time.monotonic() - start, 3),
                 "sources": assembled.get("sources"),
@@ -226,9 +236,18 @@ async def _stream_pipeline(
             },
         )
 
+    except HTTPException as exc:
+        yield sse("error", {"message": exc.detail})
     except Exception:
         logger.exception("Streaming pipeline error")
         yield sse("error", {"message": "The response could not be completed. Please retry."})
+
+def require_current_corpus(vector_service: VectorStoreService, expected: str | None) -> None:
+    if expected is not None and expected != vector_service.corpus_id:
+        raise HTTPException(409, "The documents changed in this workspace. Reload before asking another question.")
+    if not vector_service.is_ready:
+        raise HTTPException(400, "No PDF has been loaded. Please upload a PDF first.")
+
 
 @router.post("/ask/stream", dependencies=[Depends(require_chat_turn)])
 async def ask_question_stream(
@@ -237,11 +256,7 @@ async def ask_question_stream(
     vector_service: VectorStoreService = Depends(get_vector_service),
     llm_service: LLMService = Depends(get_llm_service),
 ):
-    if not vector_service.is_ready:
-        raise HTTPException(
-            status_code=400,
-            detail="No PDF has been loaded. Please upload a PDF first.",
-        )
+    require_current_corpus(vector_service, request.corpus_id)
 
     return StreamingResponse(
         _stream_pipeline(

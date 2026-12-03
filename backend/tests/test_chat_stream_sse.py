@@ -54,7 +54,8 @@ class _FakeLLMService:
     ) -> AsyncGenerator[dict[str, str], None]:
         yield {"type": "token", "content": "Hello", "model_used": "openrouter/free"}
         yield {"type": "token", "content": " world", "model_used": "openrouter/free"}
-        yield {"type": "complete", "model_used": "openrouter/free"}
+        yield {"type": "status", "stage": "verify", "message": "Checking", "verified_answer": "partial"}
+        yield {"type": "complete", "model_used": "openrouter/free", "answer": "Final answer"}
 
 def _parse_sse_line(block: str) -> tuple[str, dict]:
     event = ""
@@ -67,7 +68,7 @@ def _parse_sse_line(block: str) -> tuple[str, dict]:
     return event, payload
 
 class TestChatStreamSSE(unittest.TestCase):
-    def test_stream_pipeline_emits_token_and_done_with_sources(self):
+    def test_stream_pipeline_withholds_draft_and_emits_final_answer_with_sources(self):
         async def _run():
             vector_service = cast(VectorStoreService, object())
             llm_service = cast(LLMService, _FakeLLMService())
@@ -88,10 +89,10 @@ class TestChatStreamSSE(unittest.TestCase):
         token_payloads = [payload for event, payload in events if event == "token"]
         done_payloads = [payload for event, payload in events if event == "done"]
 
-        self.assertGreaterEqual(len(token_payloads), 2)
-        self.assertEqual(token_payloads[0].get("content"), "Hello")
-        self.assertEqual(token_payloads[1].get("content"), " world")
+        self.assertFalse(token_payloads)
+        self.assertTrue(all("verified_answer" not in payload for _, payload in events))
         self.assertEqual(len(done_payloads), 1)
+        self.assertEqual(done_payloads[0].get("answer"), "Final answer")
         self.assertEqual(done_payloads[0].get("sources"), ["2"])
         self.assertEqual(done_payloads[0].get("model_used"), "openrouter/free")
 

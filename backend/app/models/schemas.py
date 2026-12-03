@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class QuestionRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
+    corpus_id: str | None = Field(default=None, min_length=1, max_length=128)
     model: str | None = Field(default=None, max_length=150)
     include_sources: bool = True
     hybrid_mode: bool = False
@@ -55,6 +56,7 @@ class DocumentFileMeta(BaseModel):
     warnings: list[str] | None = None
 
 class UploadResponse(BaseModel):
+    browser_history_allowed: bool = True
     corpus_id: str | None = None
     message: str
     chunks_created: int
@@ -63,6 +65,7 @@ class UploadResponse(BaseModel):
     total_files: int = 0
 
 class StatusResponse(BaseModel):
+    browser_history_allowed: bool = True
     status: str = "running"
     message: str
     pdf_loaded: bool = False

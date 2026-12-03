@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import logging
 import re
+import shutil
 import threading
 from collections import OrderedDict
+from pathlib import Path
 
 from .vector_store import VectorStoreService
 
@@ -131,9 +133,6 @@ class SessionVectorRegistry:
     def delete_session(self, session_id: str) -> bool:
         if not is_valid_session_id(session_id):
             return False
-        import shutil
-        from pathlib import Path
-
         from fastapi import HTTPException
         with self._lock:
             service = self._stores.get(session_id)
@@ -157,3 +156,47 @@ class SessionVectorRegistry:
             finally:
                 if service:
                     service.operation_lock.release()
+
+    def expire_session(self, session_id: str, cutoff: float) -> bool:
+        with self._lock:
+            if session_id in self._pending:
+                return False
+            service = self._stores.get(session_id)
+            if service and not service.settings.persist_document_indexes:
+                service = None
+            if service and not service.operation_lock.acquire(blocking=False):
+                return False
+            try:
+                root = Path(VectorStoreService.sessions_directory()).resolve()
+                path = root / session_id
+                if (
+                    not is_valid_session_id(session_id) or path.resolve() != path
+                    or not path.is_dir() or path.stat().st_mtime >= cutoff
+                ):
+                    return False
+                shutil.rmtree(path)
+                if service:
+                    service._retired = True
+                    service.clear()
+                    self._stores.pop(session_id)
+                return True
+            finally:
+                if service:
+                    service.operation_lock.release()
+
+    def expire_memory_only_sessions(self, cutoff: float) -> int:
+        expired = 0
+        with self._lock:
+            for session_id, service in list(self._stores.items()):
+                if service.settings.persist_document_indexes or service.last_accessed_at >= cutoff:
+                    continue
+                if not service.operation_lock.acquire(blocking=False):
+                    continue
+                try:
+                    service._retired = True
+                    service.clear()
+                    self._stores.pop(session_id)
+                    expired += 1
+                finally:
+                    service.operation_lock.release()
+        return expired

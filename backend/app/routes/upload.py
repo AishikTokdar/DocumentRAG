@@ -6,7 +6,7 @@ Endpoints for document upload and processing.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from ..config import MAX_PDF_FILES, get_settings
@@ -17,6 +17,7 @@ from ..services.request_limits import run_bounded_worker
 from ..services.session_vector_registry import SessionVectorRegistry, is_valid_session_id
 from ..services.usage_counters import increment_pdf_uploads
 from ..services.vector_store import VectorStoreService
+from ..services.workspace_access import workspace_session_id
 
 router = APIRouter(tags=["Document Ingestion"])
 
@@ -37,6 +38,7 @@ def get_vector_registry() -> SessionVectorRegistry:
     return _vector_registry
 
 def require_session_id(
+    request: Request,
     x_chat_session_id: Annotated[str | None, Header()] = None,
 ) -> str:
     sid = (x_chat_session_id or "").strip()
@@ -45,7 +47,7 @@ def require_session_id(
             status_code=400,
             detail="Missing or invalid X-Chat-Session-Id header (send a UUID v4).",
         )
-    return sid
+    return workspace_session_id(request, sid)
 
 def get_vector_service(
     session_id: Annotated[str, Depends(require_session_id)],
@@ -126,6 +128,8 @@ async def upload_pdf(
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        except HTTPException:
+            raise
         except Exception as e:
             err_msg = str(e)
             if any(
@@ -157,6 +161,7 @@ async def upload_pdf(
 
     first_file = file_metas[0].file_name if file_metas else None
     return UploadResponse(
+        browser_history_allowed=settings.workspace_gateway_secret is None,
         corpus_id=vector_service.corpus_id,
         message=f"Successfully processed {len(file_metas)} document(s)",
         chunks_created=len(all_chunks),
@@ -176,6 +181,7 @@ async def get_status(
     is_ready = vector_service.is_ready
     files = vector_service.document_files
     return StatusResponse(
+        browser_history_allowed=settings.workspace_gateway_secret is None,
         status="ready" if is_ready else "waiting",
         message="PDF loaded and ready for questions"
         if is_ready

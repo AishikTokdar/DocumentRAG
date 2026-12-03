@@ -1,7 +1,10 @@
 import asyncio
 import json
+import os
 import tempfile
+import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -90,6 +93,41 @@ class ReviewFixes(unittest.TestCase):
                 self.assertEqual(err.exception.status_code,409)
                 self.assertFalse(service._retired)
             finally: service.operation_lock.release()
+
+    def test_live_retention_removes_an_idle_session_and_skips_busy_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(VectorStoreService, "sessions_directory", return_value=str(root)):
+                registry = SessionVectorRegistry(4)
+                session = registry.activate(VectorStoreService(str(uuid4())))
+                folder = root / session.session_id
+                folder.mkdir()
+                now = time.time()
+                os.utime(folder, (now - 120, now - 120))
+                with session.operation_lock:
+                    self.assertFalse(registry.expire_session(session.session_id, now - 60))
+                    self.assertTrue(folder.is_dir())
+                self.assertTrue(registry.expire_session(session.session_id, now - 60))
+                self.assertFalse(folder.exists())
+                self.assertTrue(session._retired)
+                self.assertIsNot(registry.get_or_create(session.session_id), session)
+
+    def test_memory_only_session_skips_disk_and_expires_when_idle(self):
+        from app.config import get_settings
+
+        with (
+            patch.object(get_settings(), "persist_document_indexes", False),
+            patch.object(VectorStoreService, "_try_load_from_disk") as load,
+            patch.object(VectorStoreService, "save_to_disk") as save,
+        ):
+            registry = SessionVectorRegistry(4)
+            session = registry.activate(VectorStoreService(str(uuid4())))
+            session.publish_documents((object(), object(), {}, object()))
+            load.assert_not_called()
+            save.assert_not_called()
+            self.assertEqual(registry.expire_memory_only_sessions(session.last_accessed_at - 1), 0)
+            self.assertEqual(registry.expire_memory_only_sessions(session.last_accessed_at + 1), 1)
+            self.assertTrue(session._retired)
 
     def test_configured_gate_uses_scorer_not_rank_fusion(self):
         docs=[Document(page_content="notice"),Document(page_content="irrelevant")]

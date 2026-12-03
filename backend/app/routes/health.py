@@ -1,22 +1,52 @@
+from html import escape
 from pathlib import Path
+from string import Template
 
 from fastapi import APIRouter, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from ..config import get_settings
 from ..models import ModelInfo, ModelsResponse, StatusResponse
 from ..services.llm_service import LLMService
+from .runtime_summary import runtime_summary
 
 router = APIRouter(tags=["Health & Operations"])
 FRONTEND_INDEX = Path(__file__).resolve().parents[2] / "static" / "index.html"
+BACKEND_DASHBOARD = Template(Path(__file__).with_name("backend_dashboard.html").read_text(encoding="utf-8"))
+PROVIDER_STATUS_LABELS = {
+    "working": "Ready",
+    "partial": "Limited availability",
+    "api_key_not_set": "Not configured",
+    "invalid_api_key": "Key rejected",
+    "unavailable": "Unavailable",
+    "disabled": "Disabled",
+}
 
-@router.get("/", response_model=StatusResponse)
-async def root():
+@router.get("/", response_class=HTMLResponse)
+def root() -> Response:
     if FRONTEND_INDEX.is_file():
         return FileResponse(FRONTEND_INDEX)
-    return StatusResponse(
-        status="running",
-        message="DocumentRAG API is ready. See /docs and /redoc for the full backend reference."
+    summary = runtime_summary()
+    providers = "".join(
+        f"<tr><th scope=\"row\">{escape(row.display_name)}</th>"
+        f"<td><span class=\"provider-state{' is-ready' if row.status == 'working' else ''}\">"
+        f"{escape(PROVIDER_STATUS_LABELS.get(row.status, 'Unknown'))}</span></td></tr>"
+        for row in summary.providers_detail
+    )
+    return HTMLResponse(
+        BACKEND_DASHBOARD.substitute(
+            version=escape(summary.app_version),
+            uploads=f"{summary.total_pdf_uploads:,}",
+            answers=f"{summary.total_chat_completions:,}",
+            ready=summary.llm_providers_ready,
+            provider_count=summary.providers,
+            model=escape(summary.default_model),
+            embedding_mode="Local" if summary.embedding_mode == "local" else "Remote with local fallback",
+            upload_limit=f"{summary.rate_limit_upload_per_minute:,} per minute" if summary.rate_limit_upload_per_minute else "Off",
+            answer_limit=f"{summary.rate_limit_ask_per_minute:,} per minute" if summary.rate_limit_ask_per_minute else "Off",
+            providers=providers,
+        ),
+        headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'"},
     )
 
 @router.head("/", include_in_schema=False)
