@@ -1,0 +1,5 @@
+User-agent: *
+Disallow: /api/
+Disallow: /chat
+
+Sitemap: https://document-rag.vercel.app/sitemap.xml

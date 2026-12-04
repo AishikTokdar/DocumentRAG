@@ -1,4 +1,5 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { useEffect } from "react";
+import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import { AnimatePresence, MotionConfig } from "framer-motion";
 import { Sentry } from "@/lib/sentry";
 import { ThemeProvider } from "@/context/theme-context";
@@ -9,8 +10,31 @@ import { ScrollToTop } from "@/components/layout/scroll-to-top";
 import { HomePage } from "@/pages/home";
 import { ChatPage } from "@/pages/chat";
 import { ApiStatusPage } from "@/pages/api-status";
+import { NotFoundPage, SitePage } from "@/pages/site-pages";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+
+const pageTitles = new Map([
+  ["/", "Your document workspace"], ["/chat", "Document workspace"],
+  ["/api-status", "API status"], ["/about", "About"],
+  ["/privacy", "Privacy policy"], ["/terms", "Terms and conditions"],
+]);
+
+function PageMetadata() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const path = pathname.replace(/\/$/, "") || "/";
+    const title = pageTitles.get(path);
+    document.title = `${title ?? "Page not found"} | DocumentRAG`;
+    const indexable = !!title && path !== "/chat";
+    document.querySelector('meta[name="robots"]')?.setAttribute("content", indexable ? "index, follow, max-image-preview:large" : "noindex, follow");
+    const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    const url = new URL(path, "https://document-rag.vercel.app").href;
+    canonical?.setAttribute("href", url);
+    document.querySelector('meta[property="og:url"]')?.setAttribute("content", url);
+  }, [pathname]);
+  return null;
+}
 
 function AppFallback() {
   return (
@@ -41,6 +65,7 @@ function App() {
           <TooltipProvider delayDuration={350}>
             <Toaster />
             <ScrollToTop />
+              <PageMetadata />
             <BackendNotice />
             <ChatProvider>
               <AnimatePresence mode="wait">
@@ -48,7 +73,10 @@ function App() {
                   <Route path="/" element={<HomePage />} />
                   <Route path="/chat" element={<ChatPage />} />
                   <Route path="/api-status" element={<ApiStatusPage />} />
-                  <Route path="*" element={<HomePage />} />
+                  <Route path="/about" element={<SitePage kind="about" />} />
+                  <Route path="/privacy" element={<SitePage kind="privacy" />} />
+                  <Route path="/terms" element={<SitePage kind="terms" />} />
+                  <Route path="*" element={<NotFoundPage />} />
                 </Routes>
               </AnimatePresence>
             </ChatProvider>

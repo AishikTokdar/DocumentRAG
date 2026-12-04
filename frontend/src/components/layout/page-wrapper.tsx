@@ -1,5 +1,5 @@
 import * as React from "react";
-import { motion, useReducedMotion, type Variants } from "framer-motion";
+import { motion, useReducedMotion, useScroll, type Variants } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { Header } from "./header";
 import { Footer } from "./footer";
@@ -35,6 +35,11 @@ const pageVariants: Variants = {
   },
 };
 
+function ReadingProgress() {
+  const { scrollYProgress } = useScroll();
+  return <motion.div className="signal-reading-progress" aria-hidden="true" style={{ scaleX: scrollYProgress }} />;
+}
+
 export function PageWrapper({
   children,
   showFooter = true,
@@ -55,6 +60,7 @@ export function PageWrapper({
       )}
     >
       <Header />
+      {!reduceMotion && <ReadingProgress />}
 
       {noAnimation || reduceMotion ? (
         content
@@ -79,16 +85,19 @@ export interface SectionWrapperProps {
   children: React.ReactNode;
   className?: string;
   id?: string;
+  ariaLabel?: string;
 }
 
 export function SectionWrapper({
   children,
   className,
   id,
+  ariaLabel,
 }: SectionWrapperProps) {
   return (
     <section
       id={id}
+      aria-label={ariaLabel}
       className={cn(
         "w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-16",
         className,

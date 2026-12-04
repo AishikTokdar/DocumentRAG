@@ -3,16 +3,18 @@ import {
   Activity,
   BookOpen,
   ExternalLink,
-  FileJson2,
+  Files,
+  MessageSquare,
   RefreshCw,
   Server,
-  ShieldCheck,
   Cpu,
 } from "lucide-react";
 import { PageWrapper, SectionWrapper } from "@/components/layout/page-wrapper";
 import { GlassCard, GlassCardContent } from "@/components/ui/glass-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { MotionScene } from "@/components/ui/motion-scene";
+import { SceneViewer } from "@/components/ui/scene-viewer";
 import { useHealth } from "@/hooks/use-health";
 import { fetchRuntimeSummary } from "@/lib/api";
 import { resolveApiBaseUrl, joinApiUrl } from "@/lib/constants";
@@ -53,29 +55,28 @@ export function ApiStatusPage() {
     return () => abortRef.current?.abort();
   }, [load]);
 
-  const docsUrl = joinApiUrl("/redoc");
+  const docsUrl = joinApiUrl("/docs");
+  const missingValue = loading ? "Loading…" : "Unavailable";
+  const metrics = [
+    { label: "Upload requests", value: data?.total_pdf_uploads?.toLocaleString() ?? missingValue, icon: Files },
+    { label: "Completed answers", value: data?.total_chat_completions?.toLocaleString() ?? missingValue, icon: MessageSquare },
+    { label: "Providers ready", value: data?.llm_providers_ready != null ? `${data.llm_providers_ready} of ${data.providers}` : missingValue, icon: Server },
+    { label: "Default model", value: data?.default_model ?? missingValue, icon: Cpu },
+  ];
 
   return (
     <PageWrapper>
       <SectionWrapper className="desk-status">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
+        <div className="signal-region signal-status-hero signal-scene-layout mb-8">
           <div>
-            <div className="flex items-center gap-2 mb-1">
-              <Activity className="w-5 h-5 text-emerald-500" />
-              <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 tracking-tight">
-                API status
-              </h1>
-            </div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono break-all">
-              Base URL: <span className="font-semibold text-emerald-700 dark:text-emerald-400">{activeApiUrl}</span>
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
+            <p className="signal-kicker"><Activity size={17} /> Service diagnostics</p>
+            <h1>API status</h1>
+            <p className="signal-endpoint">Base URL <span>{activeApiUrl}</span></p>
+            <div className="signal-status-actions">
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void load(true)}
+              onClick={() => { void load(true); void health.checkNow(); }}
               disabled={loading || refreshing}
             >
               <RefreshCw className={`w-3.5 h-3.5 mr-1 ${refreshing ? "animate-spin" : ""}`} />
@@ -88,10 +89,12 @@ export function ApiStatusPage() {
                 <ExternalLink className="w-3 h-3 ml-1 opacity-50" />
               </a>
             </Button>
+            </div>
           </div>
+          <SceneViewer scene="radar" label="API radar" />
         </div>
 
-        <p className="mb-4 text-xs text-stone-500" role="status">Backend: {health.status}. Last checked: {health.lastChecked?.toLocaleTimeString() ?? "Pending"}. Provider configuration below is separate from verified model availability.</p>
+        <p className="signal-status-summary mb-4" role="status">Backend connection: {health.status}. Last health check: {health.lastChecked?.toLocaleTimeString() ?? "Pending"}.</p>
 
         {(err || health.status === "disconnected") && (
           <GlassCard padding="default" className="mb-6 border-red-500/50 bg-red-50 dark:bg-red-950/20 text-red-700 dark:text-red-300">
@@ -99,71 +102,45 @@ export function ApiStatusPage() {
             <p className="text-xs mt-1 opacity-90 leading-relaxed">
               Could not connect to <code className="font-mono bg-red-100 dark:bg-red-900/40 px-1 rounded">{activeApiUrl}</code>.
               <br />
-              • <strong>Cloud Sleep:</strong> If hosted on free tiers (like Hugging Face Spaces or Render), instances sleep after inactivity and need ~30–60 seconds to complete cold boot.
-              <br />
-              • <strong>Configuration:</strong> Ensure <code className="font-mono bg-red-100 dark:bg-red-900/40 px-1 rounded">VITE_API_BASE_URL</code> is set in your Cloudflare Pages / Vercel build settings, or pass <code className="font-mono bg-red-100 dark:bg-red-900/40 px-1 rounded">?api_url=https://YOUR-SPACE.hf.space</code> in your browser.
+              If you just started the backend, wait for it to finish starting and select Refresh.
+              For a hosted frontend, check that <code>VITE_API_BASE_URL</code> was set to the backend origin when it was built and that the backend allows this site in <code>CORS_ORIGINS</code>.
             </p>
           </GlassCard>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-          <GlassCard padding="default">
-            <GlassCardContent className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                <span>API Status</span>
-                <Server className="w-4 h-4" />
-              </div>
-              <div className="text-lg font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-                <Badge variant={data?.status === "ok" ? "success" : "warning"}>
-                  {data?.status ?? (loading ? "Checking..." : "Unavailable")}
-                </Badge>
-              </div>
-            </GlassCardContent>
-          </GlassCard>
+        <section aria-labelledby="project-metrics" className="mb-8">
+          <h2 id="project-metrics" className="text-lg font-bold mb-2">Project metrics</h2>
+          <p className="signal-status-summary mb-4">
+            Totals are for this backend deployment. Each successful upload request counts once, including a batch of PDFs.
+          </p>
+          <div className="signal-region signal-status-metrics grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <MotionScene scene="wave" />
+            {metrics.map(({ label, value, icon: Icon }) => (
+              <GlassCard key={label} padding="default">
+                <GlassCardContent className="space-y-1">
+                  <h3 className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                    {label}
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  </h3>
+                  <p className="font-semibold text-zinc-900 dark:text-zinc-100 break-words">{value}</p>
+                </GlassCardContent>
+              </GlassCard>
+            ))}
+          </div>
+          {data?.embedding_chunk_tokens != null && data.embedding_overlap_tokens != null && (
+            <p className="signal-status-summary mt-3">
+              Indexing uses {data.embedding_chunk_tokens}-token chunks with {data.embedding_overlap_tokens} tokens of overlap.
+            </p>
+          )}
+        </section>
 
-          <GlassCard padding="default">
-            <GlassCardContent className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                <span>Default model</span>
-                <Cpu className="w-4 h-4" />
-              </div>
-              <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                {data?.default_model ?? (loading ? "Checking..." : "Unavailable")}
-              </div>
-            </GlassCardContent>
-          </GlassCard>
-
-          <GlassCard padding="default">
-            <GlassCardContent className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                <span>Chunk size</span>
-                <ShieldCheck className="w-4 h-4" />
-              </div>
-              <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                {data?.embedding_chunk_tokens != null ? `${data.embedding_chunk_tokens} tokens` : "Unavailable"}
-              </div>
-            </GlassCardContent>
-          </GlassCard>
-
-          <GlassCard padding="default">
-            <GlassCardContent className="space-y-1">
-              <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
-                <span>Chunk overlap</span>
-                <FileJson2 className="w-4 h-4" />
-              </div>
-              <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                {data?.embedding_overlap_tokens != null ? `${data.embedding_overlap_tokens} tokens` : "Unavailable"}
-              </div>
-            </GlassCardContent>
-          </GlassCard>
-        </div>
-
-        {data?.providers_detail && data.providers_detail.length > 0 && (
-          <div className="space-y-4">
+        <div className="signal-region signal-status-providers space-y-4">
+          <MotionScene scene="network" />
             <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
-              Configured Providers
+              Provider status
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <p className="signal-status-summary">Provider readiness reflects credentials and observed failures during use. It does not run live model checks.</p>
+            {data?.providers_detail?.length ? <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {data.providers_detail.map((provider) => (
                 <GlassCard key={provider.id} padding="default">
                   <GlassCardContent className="flex items-center justify-between">
@@ -171,19 +148,15 @@ export function ApiStatusPage() {
                       <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 capitalize">
                         {provider.display_name}
                       </h3>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                        Status: {provider.status}
-                      </p>
                     </div>
                     <Badge variant={provider.status === "working" ? "success" : provider.status === "partial" ? "warning" : "secondary"}>
-                      {provider.status}
+                      {provider.status === "working" ? "Ready" : provider.status.replace(/_/g, " ")}
                     </Badge>
                   </GlassCardContent>
                 </GlassCard>
               ))}
-            </div>
-          </div>
-        )}
+            </div> : <p className="signal-status-summary">{loading ? "Checking provider configuration…" : data ? "No providers are configured." : "Provider configuration is unavailable."}</p>}
+        </div>
       </SectionWrapper>
     </PageWrapper>
   );
