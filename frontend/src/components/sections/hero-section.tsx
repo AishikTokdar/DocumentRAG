@@ -16,7 +16,7 @@ export function HeroSection() {
     <section className="signal-region signal-hero" aria-labelledby="home-title">
       <MotionScene scene="core" viewAngle={active * 40} highlight={active === 0 ? 0 : 0.5} />
       <div className="signal-frame signal-hero-grid">
-        <div>
+        <div className="signal-hero-copy">
           <p className="signal-kicker"><Terminal size={16} /> PDF retrieval and evidence</p>
           <h1 id="home-title">Interrogate<br /><span>your PDFs.</span></h1>
           <p className="signal-lead">Ask across up to five documents. See what they say, where they differ, and exactly which pages support the answer.</p>

@@ -42,6 +42,30 @@ async function waitForRotation(page, canvas, previous) {
   await element.dispose();
 }
 
+async function checkHeroLineBreaks(page, viewport) {
+  const heading = page.locator("#home-title");
+  for (const width of [320, 390, 760, 761, 1024, 1366, 1440, 1536, 1920, 2560]) {
+    await page.setViewportSize({ ...viewport, width });
+    await page.waitForFunction((expected) => innerWidth === expected, width);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const lines = await heading.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return Array.from(node.childNodes).filter((child) => child.nodeName !== "BR").map((child) => {
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        const rects = Array.from(range.getClientRects());
+        return { text: child.textContent?.trim(), count: rects.length, fits: rects.every((rect) => rect.right <= box.right + 1) };
+      });
+    });
+    assert.deepEqual(lines, [
+      { text: "Interrogate", count: 1, fits: true },
+      { text: "your PDFs.", count: 1, fits: true },
+    ], `Hero heading must fit on its two intended lines at ${width}px`);
+  }
+  await page.setViewportSize(viewport);
+  await page.waitForFunction((expected) => innerWidth === expected, viewport.width);
+}
+
 async function checkDisplay(engine, viewport, mobile) {
   const browser = await engine.launch({ headless: true });
   try {
@@ -54,6 +78,7 @@ async function checkDisplay(engine, viewport, mobile) {
       const title = page.getByRole("heading", { level: 1 });
       await title.waitFor();
       assert.equal((await title.innerText()).replace(/\s+/g, " ").trim(), heading);
+      if (path === "/" && !mobile) await checkHeroLineBreaks(page, viewport);
       const indexable = path !== "/chat" && path !== "/missing-page";
       await page.waitForFunction((expected) => {
         const robots = document.querySelector('meta[name="robots"]')?.getAttribute("content");

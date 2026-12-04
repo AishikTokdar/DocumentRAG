@@ -20,7 +20,7 @@ Prepare the Gradio Space upload from the repository root.
 python scripts/prepare_huggingface.py --output dist/huggingface
 ```
 
-Upload the generated folder’s contents to the Space root. Use a fresh output directory for each export. Spaces reads the SDK settings above and installs `requirements.txt` automatically.
+Upload the generated folder’s contents to the Space root. Use a fresh output directory for each export. Spaces reads the SDK settings above and installs `requirements.txt` automatically. Gradio comes from `sdk_version`, and the builder supplies its own `spaces` package. Use `requirements-gradio.txt` for a local Gradio install.
 
 Set `GOOGLE_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY` in Space Secrets. Set `CORS_ORIGINS` to the exact origin of the separately hosted React frontend. The Space hostname is accepted automatically. After startup, open `/` for usage totals and provider status, `/health` for API health, and `/docs` for the API reference.
 
@@ -34,7 +34,8 @@ The December 2026 update added Gemini 4 Hydrogen and the OpenRouter free variant
 
 | Profile | Use |
 | --- | --- |
-| [`requirements.txt`](requirements.txt) | Gradio Space deployment. Includes Gradio and Spaces and pins Pydantic 2.12.5 for Gradio’s MCP extra. |
+| [`requirements.txt`](requirements.txt) | Hosted Gradio Space requirements. Pins Pydantic 2.12.5 for Gradio’s MCP extra. |
+| [`requirements-gradio.txt`](requirements-gradio.txt) | Standalone local Gradio development. Installs Gradio and Spaces explicitly. |
 | [`requirements-api.txt`](requirements-api.txt) | API-only containers. |
 | [`requirements-dev.txt`](requirements-dev.txt) | Local API development and checks. |
 

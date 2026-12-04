@@ -131,7 +131,7 @@ body { transition: none; }
   min-height: clamp(500px, 49vw, 705px);
   padding-top: clamp(58px, 9vw, 117px);
 }
-.signal-hero-grid > div:first-child { grid-column: 1; }
+.signal-hero-copy { grid-column: 1; container-type: inline-size; }
 .signal-retrieval {
   overflow: clip;
   border-bottom: 1px solid var(--desk-line);
@@ -143,7 +143,11 @@ body { transition: none; }
   mask-image: linear-gradient(90deg, transparent, black 43%);
 }
 .signal-retrieval .signal-secondary { margin-top: 14px; }
-.signal-hero h1 { font-size: clamp(54px, 7.1vw, 104px); }
+.signal-hero h1 {
+  font-size: min(clamp(54px, 7.1vw, 104px), 16.4cqi);
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 .signal-hero h1 span { color: var(--desk-accent); }
 .signal-terminal {
   min-width: 0;
@@ -490,7 +494,7 @@ body { transition: none; }
   .signal-frame { width: calc(100% - 36px); }
   .signal-hero-grid, .signal-evidence-layout, .signal-pipeline-layout, .signal-site-body { grid-template-columns: minmax(0, 1fr); }
   .signal-hero-grid { padding-top: 53px; gap: 21px; min-height: auto; }
-  .signal-hero h1 { font-size: clamp(41px, 10vw, 70px); }
+  .signal-hero h1 { font-size: min(clamp(41px, 10vw, 70px), 16.4cqi); }
   .signal-hero .signal-scene { inset: auto 0 82px; height: clamp(185px, 58vw, 340px); }
   .signal-hero .signal-facts { margin-top: clamp(162px, 54vw, 322px); }
   .signal-retrieval .signal-scene { inset: -15% -25% 0 0; --scene-strength: .27; }

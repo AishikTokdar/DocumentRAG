@@ -52,9 +52,9 @@ jobs:
       - name: Verify direct Gradio upload entrypoint
         run: |
           pip install --no-deps 'torch==2.13.0' --index-url https://download.pytorch.org/whl/cpu
-          pip install -r backend/requirements.txt
+          pip install -r dist/huggingface/requirements.txt 'torch<=2.13.0' 'gradio[oauth,mcp]==6.33.0' 'uvicorn>=0.14.0' 'websockets>=10.4' 'spaces==0.52.1' requests
           python -B scripts/check_backend.py
-          python -m pip_audit -r backend/requirements.txt
+          python -m pip_audit --local
   frontend-folder:
     runs-on: ubuntu-latest
     timeout-minutes: 15
