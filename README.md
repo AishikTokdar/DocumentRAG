@@ -1,91 +1,108 @@
 # DocumentRAG
 
-A general-purpose PDF conversation and comparative analysis workspace by Aishik Tokdar. Upload up to five PDFs (50 MB combined), ask questions, perform cross-document comparisons with structured matrix tables, check interactive document/page citations, and export conversations. There is no total question limit for a loaded document session. The server applies a rolling request rate limit.
+DocumentRAG is a retrieval-augmented generation (RAG) workspace for reading and comparing PDFs. Upload up to five searchable PDFs (50 MiB total), ask questions across them, and inspect the page-level evidence behind each answer. It is designed for work like comparing policy clauses, extracting requirements, and tracing a summary back to its sources.
 
-DocumentRAG shares engineering patterns with ResearchPaperRAG while keeping a document-first conversation flow. Academic discovery and research-gap reports belong to the sibling project.
+- **Ask and compare.** Get streamed answers and structured comparison tables. **Strict to Source** answers from the uploaded PDFs.
+- **Check and export.** Inspect cited excerpts and export the conversation as Markdown, text, or PDF.
 
-## Architecture & Core Features
+Scanned PDFs need an OCR text layer.
 
-- **7-Stage Agent Pipeline**: Structured sequential pipeline (Extractor → Analyzer → Preprocessor → Optimizer → Synthesizer → Validator → Assembler) handling intent classification, deduplication, balanced token budgeting, streaming synthesis, and citation assembly.
-- **Hybrid Retrieval & RRF**: Local CPU `all-MiniLM-L6-v2` embeddings in FAISS plus in-memory lexical BM25 retrieval fused via Reciprocal Rank Fusion (RRF).
-- **Multi-Document Comparative Synthesis**: Comparison queries automatically generate structured Markdown matrix tables with aligned criteria, document columns, and cell-level inline citations.
-- **Strict Grounding & Verification**: Compact evidence IDs mapped to document/page references. Paragraph grounding, numeric literal verification, and quotation checks reduce unsupported outputs.
-- **Interactive Citation Tooltips**: Hovering citation pills renders Radix Tooltips with source file, page number, and grounded excerpt previews.
-- **Multi-Provider Resilience**: Dynamic failover across Google Gemini, Groq, and OpenRouter with thread-safe `Retry-After` cooldown maps and automated answer continuation.
-- **Streaming & Shared Finalization**: JSON and SSE answers share finalization. Streamed drafts are replaced by the canonical checked answer; interruptions are not completed conversations.
-- **Export Engine**: Export full conversation histories to Markdown (`.md`), plain text (`.txt`), and styled paginated PDF (`.pdf`).
-- **Privacy & Session Isolation**: Anonymous UUID v4 bearer tokens (`X-Chat-Session-Id`), client-side IndexedDB conversation persistence (`document-rag-db`), isolated vector stores per session, and zero document telemetry by default.
-- **Security & Limits**: Subprocess PDF extraction, request body limits (131 KB API / 51 MB upload), concurrency semaphores, and trusted proxy enforcement.
+## How it works
 
-## Local setup
-
-Use Python 3.12 and Node 24 for the documented CI configuration.
-
-```powershell
-python -m venv backend/.venv
-backend/.venv/Scripts/python -m pip install -r backend/requirements-dev.txt
-Copy-Item backend/.env.example backend/.env
-# Configure provider credentials in backend/.env
-backend/.venv/Scripts/python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```mermaid
+flowchart LR
+    Browser["React workspace"] -->|"PDF upload or question"| API["FastAPI"]
+    API -->|"Extract, chunk, and index"| Store["Session index · FAISS and BM25"]
+    Store -->|"Ranked passages with page numbers"| Pipeline["Seven-stage answer pipeline"]
+    API -->|"Question and knowledge mode"| Pipeline
+    Pipeline -->|"Question and selected excerpts"| Provider["Configured chat provider"]
+    Provider -->|"Draft and verification results"| Pipeline
+    Pipeline -->|"Checked answer and citations"| Browser
 ```
 
-In another terminal:
+The backend finds relevant passages using both meaning and exact terms. This helps it find a clause by number, for example, even when nearby clauses discuss the same topic. It checks the draft against the retrieved evidence and returns the answer with links to the supporting pages.
+
+- [Architecture and API](docs/architecture.md#system-architecture) covers processing, the seven-stage pipeline, answer delivery, and session state.
+- [Project metrics and evaluation](docs/metrics.md) covers runtime counters, configured limits, and reproducible checks.
+
+## Quick start
+
+Clone this repository or download its source, then open the project folder. Use Python 3.12 and Node.js 24. Create the backend environment and copy the example configuration from the repository root.
+
+**Windows (PowerShell)**
 
 ```powershell
-cd frontend
-npm install
-npm run dev
+py -3.12 -m venv backend/.venv
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+if (-not (Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
 ```
 
-The default embedding path runs locally. Remote Gemini embeddings require explicit server opt-in. Paid-only, purchased-credit and temporary-trial inference providers are not supported. The Gemini/Groq/OpenRouter catalogue was checked against official docs on 2026-11-03; actual availability and free quotas depend on the provider and account billing tier. No API keys belong in frontend environment variables.
+Set `GOOGLE_API_KEY` in `backend/.env`, then start the API. [Create a Gemini API key](https://aistudio.google.com/apikey)
 
-`backend/requirements-api.txt` is the API profile. `backend/requirements.txt` additionally installs optional Gradio/Spaces dependencies for compatibility entrypoints.
+```powershell
+backend/.venv/Scripts/python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+**macOS and Linux**
+
+```sh
+python3.12 -m venv backend/.venv
+backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
+test -f backend/.env || cp backend/.env.example backend/.env
+```
+
+Set `GOOGLE_API_KEY` in `backend/.env`, then run `backend/.venv/bin/python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000`.
+
+From the repository root in a second terminal, start the frontend.
+
+```powershell
+npm ci
+npm --prefix frontend run dev
+```
+
+Open the [workspace](http://localhost:5173/chat). If the frontend cannot connect, first check [API health](http://127.0.0.1:8000/health). The first upload may need to download the local embedding model.
+
+## Using DocumentRAG
+
+1. Upload searchable PDFs and ask a specific question. For example, upload two policies and ask “Compare the notice periods, renewal terms, and exceptions. Use one column per policy and cite each finding.”
+2. Use **Strict to Source** for document-only answers. Choose **Hybrid Brain** in **Answer preferences** to allow labeled background knowledge.
+3. Open a citation to inspect its filename, page, and excerpt. Use **Export Chat** to keep a copy or **Remove documents and start again** to reset the session.
+
+The app’s **About** page includes help with uploads, answers, and troubleshooting. If an upload has no readable text, try a searchable copy. If the API is reachable but answers fail, check the provider key and quota. For integrations, see the [interactive API reference](http://127.0.0.1:8000/docs).
+
+## Models and data
+
+**Gemini 4 Hydrogen** (`gemini-4-hydrogen`) is the default. Google offers free Standard input and output on eligible Free Tier projects. Set `GROQ_API_KEY` or `OPENROUTER_API_KEY` to enable additional models. Optional cross-provider failover requires `ALLOW_CROSS_PROVIDER_FAILOVER=true`. Provider quotas apply. [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-4-hydrogen) · [Supported models](backend/app/model_catalog.json)
+
+If a deployment pins an older default, set `DEFAULT_PROVIDER=gemini` and `DEFAULT_MODEL=gemini-4-hydrogen`, or remove both overrides. Recent LLM upgrades are documented in the [backend README](backend/README.md).
+
+PDF retrieval and embeddings run locally by default. The selected chat provider receives the question and relevant excerpts for generation and evidence verification. With cross-provider failover enabled, another configured provider may receive those inputs. Live answer progress shows status updates until the final answer is ready. Telemetry is off by default. Keep provider-specific keys in backend environment variables or deployment secrets.
 
 ## Deployment
 
-The root Dockerfile builds the frontend and backend into one container. Compose builds a backend plus Nginx frontend; Nginx proxies API requests on the same origin with streaming buffering disabled. Configure `ALLOWED_HOSTS`, `CORS_ORIGINS`, and `TRUSTED_PROXY_IPS` for the actual deployment. Do not trust caller-supplied forwarding headers at the public edge.
+| Platform | Setup |
+| --- | --- |
+| Docker Compose | Configure `backend/.env`, run `docker compose --env-file backend/.env up --build`, and open `http://localhost:5173`. |
+| Single container | Run `docker build -t documentrag .` and `docker run --rm --env-file backend/.env -p 127.0.0.1:8000:8000 documentrag`. The [Dockerfile](Dockerfile) bundles the frontend and API at `http://127.0.0.1:8000`. |
+| Hosted | Deploy the [backend to Hugging Face Spaces](backend/README.md) and the [frontend to Cloudflare Pages or Vercel](frontend/README.md). |
 
-Use one API worker/instance for this session store. The root build context excludes secrets, indexes, uploads, environments, and dependencies. Both API images run as a non-root user.
+Use one API worker and one backend instance for session state. Set `ALLOWED_HOSTS` and `CORS_ORIGINS` for your deployment, and set `TRUSTED_PROXY_IPS` when running behind a trusted proxy.
 
-For hosted platform deployment:
-- See `backend/README.md` for Hugging Face Gradio Space deployment.
-- See `frontend/README.md` for Cloudflare Pages and Vercel static deployment.
+After deployment, open `/api-status` on the frontend and check that the backend is reachable and at least one provider is ready. Then upload a small PDF in `/chat`, ask a question, and open a citation. That verifies generation with your actual provider key.
 
-## Session and privacy behavior
+## Project metrics
 
-`X-Chat-Session-Id` is an anonymous bearer capability, not account authentication. Browser-profile storage shares a capability across tabs; this is not per-tab isolation. Reset deletes server document state and rotates the browser capability. Unknown status probes do not register sessions or evict uploaded documents.
+Open **API status** (`/api-status`) to see the backend connection, provider readiness, default model, and cumulative counts of successful upload requests and completed answers. Each successful batch counts as one upload request. See the [metrics reference](docs/metrics.md#runtime-metrics) for field definitions, [default limits](docs/metrics.md#default-limits), and [quality and performance checks](docs/metrics.md#quality-and-performance-checks).
 
-Eligible backend indexes recover after restarts when host storage persists; startup prunes indexes older than `FAISS_SESSION_MAX_AGE_DAYS` (default 3). This is not a continuous deletion deadline or durable-storage guarantee. Saved local transcripts reactivate only against a matching server-verified corpus; otherwise re-upload matching documents. New transcript keys include the corpus fingerprint, preventing same-name files from sharing an active history. Unmatched old transcripts remain readable/exportable archives. Old pickle indexes are never loaded; re-upload after upgrading.
-
-Telemetry is disabled unless a deployment DSN is explicitly configured. Replay, traces, default PII, prompts, document contents, and generated answers are excluded. Public funded deployments should apply appropriate edge access and spend controls.
-
-## API
-
-- `POST /upload`: up to five PDFs; returns file coverage and corpus identity.
-- `POST /ask`: checked answer, model, sources, warnings.
-- `POST /ask/stream`: provisional token events followed by canonical `done.answer`.
-- `DELETE /chat/history`: clear server conversation context and answer cache.
-- `DELETE /session`: purge document state.
-- `GET /status`, `/health`, `/models`, `/runtime-summary`: readiness/configuration diagnostics.
-- `/docs`: interactive schema documentation.
-
-The omitted knowledge mode defaults to strict. Legacy `hybrid_mode` remains supported; contradictory mode fields return 422. Byte limits return 413; resource/rate limits 429; conflicting turns 409. Scanned PDFs need an existing OCR text layer. Partial readable coverage is disclosed.
-
-## Checks
+## Development checks
 
 ```powershell
-backend/.venv/Scripts/python scripts/check_backend.py
-python scripts/sync_model_catalog.py --check
-python scripts/sync_deployment_profiles.py --check
-cd frontend
-npm run typecheck
-npm run lint
-npm run test:security
+npm run check
 npm run build
+py -3.12 scripts/sync_model_catalog.py --check
+py -3.12 scripts/sync_deployment_profiles.py --check
 ```
-
-The backend checker runs Ruff, mypy, and unittest (133 tests). `node scripts/check-backend.mjs` selects the project virtual environment or `BACKEND_PYTHON`. Tests substitute model generation and use deterministic embeddings; they do not consume paid inference. CI runs these checks on Linux.
 
 ## License
 
-MIT. Copyright 2026 Aishik Tokdar.
+[MIT](LICENSE)
