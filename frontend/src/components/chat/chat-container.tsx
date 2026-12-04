@@ -39,6 +39,8 @@ import {
 } from "@/lib/storage";
 import { getChatEntryReactKey } from "@/lib/chat-history";
 import { ConfirmAlertDialog } from "@/components/ui/confirm-alert-dialog";
+import { MotionScene } from "@/components/ui/motion-scene";
+import { SceneViewer } from "@/components/ui/scene-viewer";
 
 import { toast } from "sonner";
 import { documentToPlainText, groupExportHeadings } from "@/lib/document-exports";
@@ -338,6 +340,7 @@ export function ChatContainer() {
 
   const {
     isUploading,
+    browserHistoryAllowed,
     corpusId,
     isLoaded,
     fileName,
@@ -353,7 +356,6 @@ export function ChatContainer() {
     chatHistory,
     isLoading,
     error: chatError,
-    streamingAnswer,
     statusMessage,
     failedDraft,
     sendMessage,
@@ -388,6 +390,7 @@ export function ChatContainer() {
     void (async () => {
       const cleared = await clearHistory();
       if (cancelled || !cleared || !historyRevision.current.isCurrent(revision)) return;
+      if (!browserHistoryAllowed) return;
       await historyRevision.current.restore(revision, () => loadChatSession(historyName), saved => {
         if (cancelled) return;
         setChatHistory(saved);
@@ -395,14 +398,14 @@ export function ChatContainer() {
       });
     })().finally(() => { if (!cancelled && historyRevision.current.isCurrent(revision)) setIsRestoring(false); });
     return () => { cancelled = true; };
-  }, [historyName, isLoaded, clearHistory, setChatHistory]);
+  }, [historyName, isLoaded, browserHistoryAllowed, clearHistory, setChatHistory]);
 
   React.useEffect(() => {
     const key = activeSessionName ?? historyName;
-    if (historyReady.current && key && key === historyName && chatHistory.length > 0) {
+    if (browserHistoryAllowed && historyReady.current && key && key === historyName && chatHistory.length > 0) {
       void saveChatSession(key, chatHistory);
     }
-  }, [chatHistory, activeSessionName, historyName]);
+  }, [chatHistory, activeSessionName, historyName, browserHistoryAllowed]);
 
   const handleClearConversation = async () => {
     const revision = historyRevision.current.begin();
@@ -413,18 +416,18 @@ export function ChatContainer() {
         cancelStream();
         setChatHistory([]);
       } else if (!await clearHistory()) return;
-      if (activeSessionName) await deleteChatSession(activeSessionName);
+      if (browserHistoryAllowed && activeSessionName) await deleteChatSession(activeSessionName);
       if (!historyRevision.current.isCurrent(revision)) return;
       historyReady.current = true;
-      setSessions(await listChatSessions());
+      if (browserHistoryAllowed) setSessions(await listChatSessions());
     } finally {
       if (historyRevision.current.isCurrent(revision)) setIsRestoring(false);
     }
   };
 
   React.useEffect(() => {
-    listChatSessions().then(setSessions);
-  }, [chatHistory, fileName, showSessions]);
+    if (browserHistoryAllowed) void listChatSessions().then(setSessions);
+  }, [chatHistory, fileName, showSessions, browserHistoryAllowed]);
 
   const scrollToBottom = React.useCallback(() => {
     const node = messagesScrollRef.current;
@@ -433,18 +436,18 @@ export function ChatContainer() {
 
   React.useEffect(() => {
     scrollToBottom();
-  }, [chatHistory, streamingAnswer, chatError, statusMessage, scrollToBottom]);
+  }, [chatHistory, chatError, statusMessage, scrollToBottom]);
 
   const handleSendMessage = React.useCallback(
     (content: string) => {
       followMessages.current = true;
       if (useStreaming) {
-        sendMessageStreaming(content, selectedModel, includeSources, hybridMode);
+        sendMessageStreaming(content, selectedModel, includeSources, hybridMode, corpusId ?? undefined);
       } else {
-        sendMessage(content, selectedModel, includeSources, hybridMode);
+        sendMessage(content, selectedModel, includeSources, hybridMode, corpusId ?? undefined);
       }
     },
-    [selectedModel, includeSources, hybridMode, useStreaming, sendMessageStreaming, sendMessage],
+    [selectedModel, includeSources, hybridMode, corpusId, useStreaming, sendMessageStreaming, sendMessage],
   );
 
   const handleRestoreSession = (s: ChatSession) => {
@@ -490,13 +493,16 @@ export function ChatContainer() {
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4 }}
-      className="document-workspace w-full max-w-7xl mx-auto p-4 sm:p-6 space-y-5"
-    >
-      <div className="workspace-title"><div><h1>Document workspace</h1><p>Add your documents, ask a question, and follow the sources.</p></div><span>{isLoaded ? `${totalFiles} document${totalFiles === 1 ? "" : "s"} ready` : "Start with a PDF"}</span></div>
+    <div className="document-workspace w-full max-w-7xl mx-auto p-4 sm:p-6 space-y-5">
+      <div className="workspace-title signal-region signal-workspace signal-scene-layout">
+        <div>
+          <p className="signal-kicker">PDF workspace</p>
+          <h1>Document workspace</h1>
+          <p>Add your documents, ask a question, and follow the sources.</p>
+          {isLoaded && <p className="signal-workspace-ready" role="status">{totalFiles} document{totalFiles === 1 ? "" : "s"} ready</p>}
+        </div>
+        <SceneViewer scene="pages" label="PDF stack" />
+      </div>
       <AnimatePresence>
         {showBanner && (
           <motion.div
@@ -531,7 +537,7 @@ export function ChatContainer() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-3 space-y-4">
-          <GlassCard padding="default" className="space-y-4 shadow-warm-sm border-stone-200 dark:border-stone-800">
+          <GlassCard padding="default" className="signal-document-card space-y-4 shadow-warm-sm border-stone-200 dark:border-stone-800">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-stone-900 dark:text-stone-100 flex items-center gap-2">
                 <FileText className="w-4 h-4 text-stone-500" />
@@ -648,7 +654,7 @@ export function ChatContainer() {
 
                   <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-2">
                     <label className="flex items-center justify-between text-xs cursor-pointer">
-                      <span className="text-stone-600 dark:text-stone-400">Stream Token Responses</span>
+                      <span className="text-stone-600 dark:text-stone-400">Live answer progress</span>
                       <input
                         type="checkbox"
                         checked={useStreaming}
@@ -672,7 +678,7 @@ export function ChatContainer() {
             </GlassCard>
 
           </details>
-          {sessions.length > 0 && (
+          {browserHistoryAllowed && sessions.length > 0 && (
             <GlassCard padding="sm" className="flex items-center justify-between shadow-warm-sm border-stone-200 dark:border-stone-800">
               <button
                 onClick={() => setShowSessions((p) => !p)}
@@ -688,7 +694,7 @@ export function ChatContainer() {
           )}
 
           <AnimatePresence>
-            {showSessions && (
+            {browserHistoryAllowed && showSessions && (
               <motion.div
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: "auto" }}
@@ -813,15 +819,16 @@ export function ChatContainer() {
           <div
             ref={messagesScrollRef}
             onScroll={() => { const node = messagesScrollRef.current; if (node) followMessages.current = node.scrollHeight - node.scrollTop - node.clientHeight < 140; }}
-            className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6"
+            className="signal-region signal-chat-transcript flex-1 overflow-y-auto p-4 sm:p-6 space-y-6"
           >
-            {chatHistory.length === 0 && !streamingAnswer && !isLoading ? (
+            {chatHistory.length === 0 && !isLoading ? (
               <motion.div
                 initial={{ opacity: 0, scale: 0.98 }}
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{ duration: 0.3 }}
-                className="h-full flex flex-col items-center justify-center text-center p-6 space-y-6"
+                className="signal-region signal-chat-empty min-h-full flex flex-col items-center justify-center text-center p-4 sm:p-6 space-y-6"
               >
+                <MotionScene scene="pages" />
                 <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-500 border border-amber-200 dark:border-amber-800/40 shadow-xs">
                   <FileText className="w-6 h-6" />
                 </div>
@@ -886,6 +893,7 @@ export function ChatContainer() {
               </motion.div>
             ) : (
               <>
+                <MotionScene scene="wave" />
                 {chatHistory.map((entry, idx) => (
                   <React.Fragment key={getChatEntryReactKey(entry, idx)}>
                     <ChatMessage role="user" content={entry.question} timestamp={entry.timestamp} />
@@ -900,20 +908,7 @@ export function ChatContainer() {
                   </React.Fragment>
                 ))}
 
-                {streamingAnswer !== null && streamingAnswer.length > 0 && (
-                  <div>
-                  <p className="px-3 py-1 text-xs text-stone-500">Draft answer — evidence verification pending</p>
-                  <ChatMessage
-                    role="assistant"
-                    content={streamingAnswer}
-                  />
-                  </div>
-                )}
-                {isLoading && streamingAnswer && statusMessage && (
-                  <p role="status" className="px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300">{statusMessage}</p>
-                )}
-
-                {isLoading && (!streamingAnswer || streamingAnswer.length === 0) && (
+                {isLoading && (
                   <TypingIndicator statusMessage={statusMessage ?? undefined} />
                 )}
 
@@ -966,6 +961,6 @@ export function ChatContainer() {
           if (sessionToDelete) return handleDeleteSession(sessionToDelete);
         }}
       />
-    </motion.div>
+    </div>
   );
 }

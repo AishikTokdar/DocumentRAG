@@ -5,13 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite --config vite.config.ts",
-    "build": "tsc -b && vite build --config vite.config.ts --emptyOutDir false",
+    "build": "tsc -b && vite build --config vite.config.ts",
     "lint": "eslint src/ --max-warnings 0",
     "lint:fix": "eslint src/ --fix",
     "preview": "vite preview --config vite.config.ts",
     "typecheck": "tsc --noEmit",
     "test:security": "node --test tests/security.test.mjs",
-    "test:browser": "node tests/browser-integration.cjs"
+    "test:browser": "node tests/browser-integration.cjs",
+    "test:design": "node tests/design-browser.cjs"
   },
   "dependencies": {
     "@radix-ui/react-alert-dialog": "^1.2.1",

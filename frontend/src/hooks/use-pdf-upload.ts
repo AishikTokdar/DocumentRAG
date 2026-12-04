@@ -11,6 +11,7 @@ import { MAX_PDF_FILES } from "@/lib/constants";
 import type { DocumentFileMeta } from "@/types";
 
 interface PDFUploadState {
+  browserHistoryAllowed: boolean;
   corpusId: string | null;
   isUploading: boolean;
   isLoaded: boolean;
@@ -28,6 +29,7 @@ interface UsePDFUploadReturn extends PDFUploadState {
 }
 
 const initialState: PDFUploadState = {
+  browserHistoryAllowed: false,
   corpusId: null,
   isUploading: false,
   isLoaded: false,
@@ -47,8 +49,14 @@ export function usePDFUpload(): UsePDFUploadReturn {
     const generation = ++generationRef.current;
     abortRef.current = controller;
     void api.getStatus(controller.signal).then(status => {
-      if (generation !== generationRef.current || controller.signal.aborted || !status.pdf_loaded || !status.corpus_id || !status.files?.length) return;
+      if (generation !== generationRef.current || controller.signal.aborted) return;
+      const browserHistoryAllowed = status.browser_history_allowed !== false;
+      if (!status.pdf_loaded || !status.corpus_id || !status.files?.length) {
+        setState(previous => ({ ...previous, browserHistoryAllowed }));
+        return;
+      }
       setState({ corpusId: status.corpus_id, isUploading: false, isLoaded: true,
+        browserHistoryAllowed,
         fileName: status.files[0].file_name, chunksCreated: status.chunks_created ?? null,
         files: status.files, totalFiles: status.files.length, error: null });
     }).catch(() => { });
@@ -80,6 +88,7 @@ export function usePDFUpload(): UsePDFUploadReturn {
       if (generation !== generationRef.current || controller.signal.aborted) return;
 
       setState({
+        browserHistoryAllowed: response.browser_history_allowed !== false,
         corpusId: response.corpus_id ?? null,
         isUploading: false,
         isLoaded: true,
@@ -114,7 +123,7 @@ export function usePDFUpload(): UsePDFUploadReturn {
   const reset = React.useCallback(() => {
     generationRef.current += 1;
     abortRef.current?.abort();
-    setState(initialState);
+    setState(previous => ({ ...initialState, browserHistoryAllowed: previous.browserHistoryAllowed }));
   }, []);
 
   return {

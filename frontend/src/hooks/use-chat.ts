@@ -21,14 +21,13 @@ interface ChatState {
   chatHistory: ChatEntry[];
   isLoading: boolean;
   error: string | null;
-  streamingAnswer: string | null;
   statusMessage: string | null;
   failedDraft: { text: string; requestId: number } | null;
 }
 
 interface UseChatReturn extends ChatState {
-  sendMessage: (message: string, model?: string, includeSources?: boolean, hybridMode?: boolean) => Promise<void>;
-  sendMessageStreaming: (message: string, model?: string, includeSources?: boolean, hybridMode?: boolean) => void;
+  sendMessage: (message: string, model?: string, includeSources?: boolean, hybridMode?: boolean, corpusId?: string) => Promise<void>;
+  sendMessageStreaming: (message: string, model?: string, includeSources?: boolean, hybridMode?: boolean, corpusId?: string) => void;
   clearHistory: () => Promise<boolean>;
   cancelStream: (keepDraft?: boolean) => void;
   setChatHistory: (entries: ChatEntry[]) => void;
@@ -38,7 +37,6 @@ const initialState: ChatState = {
   chatHistory: [],
   isLoading: false,
   error: null,
-  streamingAnswer: null,
   statusMessage: null,
   failedDraft: null,
 };
@@ -47,37 +45,30 @@ export function useChat(): UseChatReturn {
   const [state, setState] = React.useState<ChatState>(initialState);
   const abortRef = React.useRef<AbortController | null>(null);
   const streamGenerationRef = React.useRef(0);
-  const pendingAnswer = React.useRef<{ question: string; text: string } | null>(null);
-  const previewTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  const finishPreview = React.useCallback(() => {
-    clearTimeout(previewTimer.current);
-    previewTimer.current = undefined;
-    pendingAnswer.current = null;
-  }, []);
+  const pendingQuestion = React.useRef<string | null>(null);
 
   const abortRequest = React.useCallback(() => {
     const generation = ++streamGenerationRef.current;
     abortRef.current?.abort();
     abortRef.current = null;
-    finishPreview();
+    pendingQuestion.current = null;
     return generation;
-  }, [finishPreview]);
+  }, []);
 
   React.useEffect(() => () => { abortRequest(); }, [abortRequest]);
 
   const sendMessage = React.useCallback(
-    async (message: string, model?: string, includeSources?: boolean, hybridMode: boolean = false) => {
+    async (message: string, model?: string, includeSources?: boolean, hybridMode: boolean = false, corpusId?: string) => {
       const generation = abortRequest();
       const controller = new AbortController();
       abortRef.current = controller;
-      pendingAnswer.current = { question: message, text: "" };
-      setState((prev) => ({ ...prev, isLoading: true, streamingAnswer: null, error: null, failedDraft: null, statusMessage: null }));
+      pendingQuestion.current = message;
+      setState((prev) => ({ ...prev, isLoading: true, error: null, failedDraft: null, statusMessage: null }));
 
       try {
-        const response = await api.askQuestion(message, model, includeSources ?? true, hybridMode, controller.signal);
+        const response = await api.askQuestion(message, model, includeSources ?? true, hybridMode, controller.signal, corpusId);
         if (generation !== streamGenerationRef.current) return;
-        finishPreview();
+        pendingQuestion.current = null;
 
         const newEntry = createChatEntry({
           question: message,
@@ -96,7 +87,7 @@ export function useChat(): UseChatReturn {
         }));
       } catch (error) {
         if (generation !== streamGenerationRef.current || controller.signal.aborted) return;
-        finishPreview();
+        pendingQuestion.current = null;
         const errorMessage =
           error instanceof ApiError
             ? error.detail
@@ -105,11 +96,11 @@ export function useChat(): UseChatReturn {
         setState((prev) => ({ ...prev, isLoading: false, error: errorMessage, failedDraft: { text: message, requestId: generation }, statusMessage: null }));
       }
     },
-    [abortRequest, finishPreview],
+    [abortRequest],
   );
 
   const sendMessageStreaming = React.useCallback(
-    (message: string, model?: string, includeSources?: boolean, hybridMode: boolean = false) => {
+    (message: string, model?: string, includeSources?: boolean, hybridMode: boolean = false, corpusId?: string) => {
       const streamId = abortRequest();
 
       setState((prev) => ({
@@ -117,45 +108,24 @@ export function useChat(): UseChatReturn {
         isLoading: true,
         error: null,
         failedDraft: null,
-        streamingAnswer: "",
         statusMessage: null,
       }));
 
-      const draft = { question: message, text: "" };
-      pendingAnswer.current = draft;
+      pendingQuestion.current = message;
 
       const controller = streamQuestion(
-        { question: message, model, include_sources: includeSources ?? true, hybrid_mode: hybridMode, knowledge_mode: hybridMode ? "hybrid" : "strict" },
+        { question: message, model, corpus_id: corpusId, include_sources: includeSources ?? true, hybrid_mode: hybridMode, knowledge_mode: hybridMode ? "hybrid" : "strict" },
         {
           onStatus(_stage, msg) {
             if (streamId !== streamGenerationRef.current) return;
-            const preview = draft.text;
-            setState((prev) => ({ ...prev, statusMessage: msg, streamingAnswer: preview }));
-          },
-          onToken(text) {
-            if (streamId !== streamGenerationRef.current) return;
-            draft.text += text;
-            if (previewTimer.current !== undefined) return;
-            previewTimer.current = setTimeout(() => {
-              previewTimer.current = undefined;
-              if (streamId !== streamGenerationRef.current) return;
-              const preview = draft.text;
-              setState((prev) => ({ ...prev, streamingAnswer: preview }));
-            }, 50);
-          },
-          onVerified(answer) {
-            if (streamId !== streamGenerationRef.current) return;
-            finishPreview();
-            draft.text = answer;
-            pendingAnswer.current = draft;
-            setState((prev) => ({ ...prev, streamingAnswer: answer }));
+            setState((prev) => ({ ...prev, statusMessage: msg }));
           },
           onDone(meta) {
             if (streamId !== streamGenerationRef.current) return;
-            finishPreview();
+            pendingQuestion.current = null;
             const entry = createChatEntry({
-              question: draft.question,
-              answer: meta.answer ?? draft.text,
+              question: message,
+              answer: meta.answer,
               sources: meta.sources,
               sourceDetails: meta.source_details,
               modelUsed: meta.model_used,
@@ -164,19 +134,17 @@ export function useChat(): UseChatReturn {
               ...prev,
               chatHistory: [...prev.chatHistory, entry],
               isLoading: false,
-              streamingAnswer: null,
               statusMessage: null,
             }));
           },
           onError(msg) {
             if (streamId !== streamGenerationRef.current) return;
-            finishPreview();
+            pendingQuestion.current = null;
             setState((prev) => ({
               ...prev,
               isLoading: false,
-              error: draft.text ? `The displayed response is incomplete. ${msg}` : msg,
+              error: msg,
               failedDraft: { text: message, requestId: streamId },
-              streamingAnswer: draft.text || null,
               statusMessage: null,
             }));
           },
@@ -185,19 +153,18 @@ export function useChat(): UseChatReturn {
 
       abortRef.current = controller;
     },
-    [abortRequest, finishPreview],
+    [abortRequest],
   );
 
   const cancelStream = React.useCallback((keepDraft = false) => {
-    const draft = keepDraft ? pendingAnswer.current : null;
+    const draft = keepDraft ? pendingQuestion.current : null;
     const generation = abortRequest();
     setState((prev) => ({
       ...prev,
       isLoading: false,
-      streamingAnswer: draft?.text || null,
       statusMessage: null,
-      error: draft ? (draft.text ? "Response stopped. The displayed response is incomplete." : "Response stopped.") : null,
-      failedDraft: draft ? { text: draft.question, requestId: generation } : null,
+      error: draft ? "Response stopped." : null,
+      failedDraft: draft ? { text: draft, requestId: generation } : null,
     }));
   }, [abortRequest]);
 

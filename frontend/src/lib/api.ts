@@ -94,9 +94,9 @@ async function fetchWithErrorHandling<T>(
 }
 
 export interface StreamCallbacks {
-  onToken: (text: string) => void;
+  onToken?: (text: string) => void;
   onDone: (meta: {
-    answer?: string;
+    answer: string;
     model_used?: string;
     processing_time?: number;
     sources?: string[];
@@ -133,13 +133,17 @@ export function streamQuestion(
 
       let completed = false;
       for await (const {event, data} of readServerEvents(response.body)) {
-        if (event === "token") callbacks.onToken(data.content ?? "");
+        if (event === "token") callbacks.onToken?.(data.content ?? "");
         else if (event === "status") {
           callbacks.onStatus?.(data.stage, data.message);
           if (typeof data.verified_answer === "string") callbacks.onVerified?.(data.verified_answer);
         }
         else if (event === "error") { callbacks.onError(errorDetail(data.message, "Stream interrupted")); return; }
-        else if (event === "done") { completed = true; callbacks.onDone(data); return; }
+        else if (event === "done" && typeof data.answer === "string") {
+          completed = true;
+          callbacks.onDone(data);
+          return;
+        }
       }
       if (!completed) callbacks.onError("The response was interrupted. Please retry.");
     } catch (err) {
@@ -203,6 +207,7 @@ export const api = {
     includeSources: boolean = true,
     hybridMode: boolean = false,
     signal?: AbortSignal,
+    corpusId?: string,
   ): Promise<AskQuestionResponse> {
     const requestBody: AskQuestionRequest = {
       question,
@@ -211,6 +216,7 @@ export const api = {
       knowledge_mode: hybridMode ? "hybrid" : "strict",
     };
     if (model) requestBody.model = model;
+    if (corpusId) requestBody.corpus_id = corpusId;
 
     return fetchWithErrorHandling<AskQuestionResponse>(
       joinApiUrl(API_ENDPOINTS.ASK),
@@ -230,6 +236,7 @@ export async function fetchRuntimeSummary(
 ): Promise<RuntimeSummary> {
   const url = joinApiUrl(API_ENDPOINTS.RUNTIME_SUMMARY);
   const response = await fetch(url, {
+    cache: "no-store",
     signal: requestSignal(options?.signal, 15_000),
   });
 

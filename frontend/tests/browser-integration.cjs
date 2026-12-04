@@ -53,10 +53,10 @@ async function main() {
     await question.fill(stoppedDraft);
     await question.press("Enter");
     await page.getByRole("status").filter({ hasText: "Writing the answer" }).waitFor();
-    await page.getByText("The policy notice period", { exact: true }).waitFor();
+    assert.equal(await page.getByText("The policy notice period", { exact: true }).count(), 0);
     await page.getByRole("button", { name: "Stop", exact: true }).click();
-    await page.getByRole("alert").filter({ hasText: "The displayed response is incomplete" }).waitFor();
-    await page.getByText("The policy notice period", { exact: true }).waitFor();
+    await page.getByRole("alert").filter({ hasText: "Response stopped." }).waitFor();
+    assert.equal(await page.getByText("The policy notice period", { exact: true }).count(), 0);
     await page.waitForFunction(draft => document.querySelector("textarea")?.value === draft, stoppedDraft);
     assert.equal(await page.getByRole("button", { name: "Export Chat", exact: true }).count(), 0);
     await question.fill("What is the notice period?");
@@ -84,7 +84,7 @@ async function main() {
     await page.getByRole("button", { name: "Clear conversation", exact: true }).click();
     assert.equal((await cleared).status(), 200);
     await page.getByText("Answer preferences", { exact: true }).click();
-    await page.getByLabel("Stream Token Responses", { exact: true }).uncheck();
+    await page.getByLabel("Live answer progress", { exact: true }).uncheck();
     await page.route("**/ask", route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ detail: "Temporary JSON failure" }) }));
     await question.fill("Keep this failed JSON draft");
     await question.press("Enter");
@@ -100,6 +100,20 @@ async function main() {
       const input = document.querySelector("textarea");
       return input && !input.disabled && input.value === "";
     });
+    await page.getByText(/The policy notice period is 12 days/).first().waitFor();
+    await page.route("**/status", async route => {
+      const status = await route.fetch();
+      await route.fulfill({ response: status, json: { ...await status.json(), browser_history_allowed: false } });
+    });
+    const privateStatus = page.waitForResponse(response => response.url().endsWith("/status"));
+    await page.reload();
+    assert.equal((await (await privateStatus).json()).browser_history_allowed, false);
+    await page.waitForFunction(() => !document.querySelector("textarea")?.disabled);
+    assert.equal(await page.getByRole("button", { name: /Saved conversations/ }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Export Chat", exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => window.qaConnections.opened), 0);
+    await page.unroute("**/status");
+    await page.reload();
     await page.getByText(/The policy notice period is 12 days/).first().waitFor();
     await page.route("**/session", route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ detail: "Temporary reset failure" }) }));
     await page.getByRole("button", { name: "Remove documents and start again", exact: true }).click();
@@ -123,8 +137,26 @@ async function main() {
     await page.waitForFunction(() => window.qaConnections.opened > 0 && window.qaConnections.opened === window.qaConnections.closed);
     await page.goto(`${origin}/api-status`);
     await page.getByRole("heading", { name: "API status", exact: true }).waitFor();
+    const metrics = page.getByRole("region", { name: "Project metrics" });
+    await metrics.getByRole("heading", { name: "Upload requests" }).locator("..").getByText("1", { exact: true }).waitFor();
+    await metrics.getByRole("heading", { name: "Completed answers" }).locator("..").getByText("2", { exact: true }).waitFor();
+    await page.goto(`${origin}/chat`);
+    await page.locator('input[type="file"]').setInputFiles({ name: "original.pdf", mimeType: "application/pdf", buffer: Buffer.from(bytes) });
+    await page.waitForFunction(() => !document.querySelector("textarea")?.disabled);
+    const browserSession = await page.evaluate(() => localStorage.getItem("document-rag-api-session-id"));
+    const replacement = await page.request.post(`${origin}/upload`, {
+      headers: { "X-Chat-Session-Id": browserSession },
+      multipart: { files: { name: "replacement.pdf", mimeType: "application/pdf", buffer: Buffer.from(bytes) } },
+    });
+    assert.equal(replacement.status(), 200);
+    await question.fill("What is the notice period?");
+    await question.press("Enter");
+    await page.getByRole("alert").filter({ hasText: "The documents changed in this workspace" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Export Chat", exact: true }).count(), 0);
+    await page.goto(`${origin}/about`);
+    await page.getByRole("link", { name: "setup and deployment guide" }).waitFor();
     assert.deepEqual(errors, []);
-    console.log("Document upload, grounded JSON/SSE, matching-corpus restore, TXT/MD/PDF exports, clear/reset and SPA status passed");
+    console.log("Document upload, grounded JSON/SSE, browser history privacy, restore, exports, clear/reset and SPA status passed");
   } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

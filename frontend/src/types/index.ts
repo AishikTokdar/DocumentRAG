@@ -60,6 +60,7 @@ export interface DocumentFileMeta {
 }
 
 export interface AskQuestionRequest {
+  corpus_id?: string;
   question: string;
   model?: string;
   include_sources?: boolean;
@@ -76,6 +77,7 @@ export interface AskQuestionResponse {
 }
 
 export interface UploadResponse {
+  browser_history_allowed?: boolean;
   corpus_id?: string;
   message: string;
   chunks_created: number;
@@ -85,6 +87,7 @@ export interface UploadResponse {
 }
 
 export interface StatusResponse {
+  browser_history_allowed?: boolean;
   corpus_id?: string | null;
   chunks_created?: number;
   files?: DocumentFileMeta[];

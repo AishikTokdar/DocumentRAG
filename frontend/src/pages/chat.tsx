@@ -13,11 +13,10 @@ import { ChatContainer } from "@/components/chat/chat-container";
 export function ChatPage() {
   return (
     <PageWrapper
-      showFooter={false}
       clipHorizontal={false}
       className="w-full min-w-0 min-h-0"
     >
-      <SectionWrapper className="desk-workspace-section w-full min-h-0 overflow-x-visible">
+      <SectionWrapper className="desk-workspace-section w-full min-h-0 overflow-x-visible" ariaLabel="Document workspace">
         <ChatContainer />
       </SectionWrapper>
     </PageWrapper>

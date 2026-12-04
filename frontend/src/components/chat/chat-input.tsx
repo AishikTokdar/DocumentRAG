@@ -101,7 +101,7 @@ export function ChatInput({
         </Button>
       </div>
 
-      <p id={`${inputId}-hint`} className="mt-2 text-xs text-stone-500 dark:text-stone-400">Enter to send. Shift + Enter for a new line.</p>
+      <p id={`${inputId}-hint`} className="signal-input-hint mt-2 text-xs">Enter to send. Shift + Enter for a new line.</p>
     </div>
   );
 }

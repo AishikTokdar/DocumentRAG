@@ -108,7 +108,11 @@ function renderTokens(tokens: Token[], sourceNumbers?: SourceNumbers, sourceDeta
       case "table": return <AnswerTable key={index} token={token} sourceNumbers={sourceNumbers} sourceDetails={sourceDetails}/>;
       case "link": {
         const href = safeHref(token.href);
-        return href ? <a key={index} href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <React.Fragment key={index}>{children}</React.Fragment>;
+        if (!href) return <React.Fragment key={index}>{children}</React.Fragment>;
+        const destination = new URL(href);
+        return <a key={index} href={href} target="_blank" rel="noopener noreferrer">
+          {children} <small>({destination.host || "email link"})</small>
+        </a>;
       }
       case "image": return <span key={index}>{token.text}</span>;
       case "html":
