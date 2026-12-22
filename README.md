@@ -1,11 +1,9 @@
 # DocumentRAG
 
-DocumentRAG is a retrieval-augmented generation (RAG) workspace for reading and comparing PDFs. Upload up to five searchable PDFs (50 MiB total), ask questions across them, and inspect the page-level evidence behind each answer. It is designed for work like comparing policy clauses, extracting requirements, and tracing a summary back to its sources.
+DocumentRAG is a retrieval-augmented generation (RAG) workspace for reading and comparing PDFs. Upload up to five PDFs (50 MiB total), ask questions across them, and inspect the page-level evidence behind each answer. It is designed for work like comparing policy clauses, extracting requirements, and tracing a summary back to its sources.
 
 - **Ask and compare.** Get streamed answers and structured comparison tables. **Strict to Source** answers from the uploaded PDFs.
 - **Check and export.** Inspect cited excerpts and export the conversation as Markdown, text, or PDF.
-
-Scanned PDFs need an OCR text layer.
 
 ## How it works
 
@@ -62,13 +60,37 @@ npm --prefix frontend run dev
 
 Open the [workspace](http://localhost:5173/chat). If the frontend cannot connect, first check [API health](http://127.0.0.1:8000/health). The first upload may need to download the local embedding model.
 
+For scanned pages, images and tables, [install the OCR weights](#scanned-pdfs-embedded-images-and-tables) before uploading.
+
 ## Using DocumentRAG
 
-1. Upload searchable PDFs and ask a specific question. For example, upload two policies and ask “Compare the notice periods, renewal terms, and exceptions. Use one column per policy and cite each finding.”
+1. Upload digital, scanned or mixed PDFs and ask a specific question. For example, upload two policies and ask “Compare the notice periods, renewal terms, and exceptions. Use one column per policy and cite each finding.”
 2. Use **Strict to Source** for document-only answers. Choose **Hybrid Brain** in **Answer preferences** to allow labeled background knowledge.
 3. Open a citation to inspect its filename, page, and excerpt. Use **Export Chat** to keep a copy or **Remove documents and start again** to reset the session.
 
 The app’s **About** page includes help with uploads, answers, and troubleshooting. If an upload has no readable text, try a searchable copy. If the API is reachable but answers fail, check the provider key and quota. For integrations, see the [interactive API reference](http://127.0.0.1:8000/docs).
+
+### Scanned PDFs, embedded images and tables
+
+DocumentRAG reads selectable text first. For scans and pages with images or table layouts, LiteParse runs OCRia Nano 1.5 locally on the CPU. Text inside an image can supply evidence even when the same page has selectable text. If layout extraction drops native content, DocumentRAG keeps the original text and adds recovered image text.
+
+Detected Markdown tables are indexed separately from prose. Row groups retain section headings and repeat column headers when they fit. Retrieved OCR passages carry a transcription warning in the model context. Check small print, merged cells and figures against the cited page. Re-upload older documents to index images and tables.
+
+Docker builds install the weights. For local setup, review the [OCRia Nano model license](https://developers.llamaindex.ai/liteparse/guides/ocria-nano/#license), activate the backend environment and run this once under the API user account.
+
+```sh
+python -c "from liteparse import models; models.pull('ocria-nano@1.5.2')"
+```
+
+| Backend setting | Default | Purpose |
+| --- | --- | --- |
+| `PDF_OCR_ENABLED` | `true` | Set to `false` to use only selectable text. |
+| `PDF_OCR_MEMORY_LIMIT_MB` | `1536` | Memory limit for each OCR worker. |
+| `PDF_OCR_TIMEOUT_SECONDS` | `90` | Time limit for OCR per PDF. |
+
+Uploads never download OCR weights. If the model is missing or OCR times out, mixed PDFs retain readable text with a coverage warning. Image-only PDFs need working OCR or a searchable copy.
+
+**Verify the setup.** With the backend environment active, run `python -m unittest tests.test_pdf_ocr` from `backend`. The real OCR tests skip when the weights are missing. For a live check, start both servers, install Chromium with `npx playwright install chromium` and run `node frontend/tests/live-ocr.cjs` from the repository root. This sends synthetic evidence to the configured providers and uses API credits. It checks image and table answers, page numbers and citation previews. The test defaults to Groq (`GROQ_API_KEY`, `openai/gpt-oss-120b`). Set `LIVE_MODEL` to another configured model ID or `FRONTEND_URL` to a different local Vite address.
 
 ## Models and data
 

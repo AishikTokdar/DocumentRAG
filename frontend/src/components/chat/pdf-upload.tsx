@@ -30,6 +30,6 @@ export function PDFUpload({onUpload,isUploading,isLoaded,chunksCreated,files=[],
   </div>}
   {(error||validation)&&<p role="alert" className="document-upload-error">{error||validation}</p>}
   {files.flatMap(f=>f.warnings??[]).map((warning,i)=><p key={i} role="status" className="document-coverage">{warning}</p>)}
-  {!isLoaded&&!isUploading&&<p className="document-upload-help">Use PDFs with selectable text. Scanned pages need an OCR text layer.</p>}
+  {!isLoaded&&!isUploading&&<p className="document-upload-help">OCR reads scans and embedded images. Check important details against the original PDF.</p>}
  </div>;
 }
