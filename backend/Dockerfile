@@ -25,6 +25,8 @@ RUN mkdir -p documents uploads faiss_index faiss_index/sessions .cache/huggingfa
     && chown -R appuser:appgroup /app
 
 USER appuser
+ENV HOME=/app
+RUN python -c "from liteparse import models; models.pull('ocria-nano@1.5.2')"
 
 EXPOSE 3000
 

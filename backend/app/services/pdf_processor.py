@@ -45,6 +45,8 @@ class PDFProcessor:
                 page_content=page["text"],
                 metadata={
                     "page": page["page"],
+                    "ocr": page.get("ocr", False),
+                    "image_lines": page.get("image_lines", []),
                     "evidence_scope": "full_text" if parsed["complete"] else "partial_full_text",
                 },
             )

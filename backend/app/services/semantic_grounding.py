@@ -25,7 +25,9 @@ based only on excerpts. A citation or shared vocabulary alone is not support. Ma
 Return JSON only: {"verdicts":[{"id":1,"verdict":"supported|unsupported|uncertain",
 "quotes":[{"evidence_id":"E1","text":"exact supporting excerpt"}]}]}.
 For supported, quote short verbatim passages that together support the ENTIRE claim. Use only
-the evidence IDs supplied for that claim. Return each requested ID exactly once. No explanations."""
+the evidence IDs supplied for that claim. Return each requested ID exactly once. No explanations.
+For tables quote the entire relevant Markdown row including pipes, with at least three words or
+numbers when present. Emit raw JSON without Markdown fences."""
 
 _CONTEXT_BOUNDARY = re.compile(r"\b(?:if|unless|except|only|provided|subject\s+to|before|after|however)\b", re.I)
 

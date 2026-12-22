@@ -124,6 +124,9 @@ class Settings(BaseSettings):
     max_concurrent_requests: int = Field(default=4, ge=1, le=32)
     max_pdf_pages: int = Field(default=200, ge=1, le=1000)
     pdf_memory_limit_mb: int = Field(default=512, ge=128, le=4096)
+    pdf_ocr_enabled: bool = True
+    pdf_ocr_memory_limit_mb: int = Field(default=1536, ge=256, le=4096)
+    pdf_ocr_timeout_seconds: int = Field(default=90, ge=1, le=300)
     max_extracted_chars: int = Field(default=500000, ge=1000, le=2000000)
     max_document_chunks: int = Field(default=1000, ge=10, le=5000)
     trusted_proxy_ips: str = ""

@@ -123,7 +123,7 @@ async def upload_pdf(
                     page_count=res.total_pages,
                     chunks_created=res.total_chunks,
                     readable_pages=res.readable_pages,
-                    warnings=[] if res.complete else ["Some pages have no readable text. Answers cover extracted text only."],
+                    warnings=[] if res.complete else ["Some page or image content could not be read. Answers cover extracted text only."],
                 )
             )
         except ValueError as e:

@@ -479,6 +479,12 @@ Return ONLY the repaired answer with proper [E#] citations."""
         self, question: str, docs: list[Document], hybrid: bool
     ) -> tuple[str, int, bool]:
         system = self.HYBRID_RAG_PROMPT_TEMPLATE if hybrid else self.STRICT_RAG_PROMPT_TEMPLATE
+        system += (
+            "\nUse only [E#] IDs for citations even when asked for pages. The application "
+            "renders each ID as its filename and page. Never write page numbers as citation text. "
+            "Prefer complete source sentences for direct facts. For table lookups, match the "
+            "row label to the column headers and state the values in prose with the table ID."
+        )
         intent = report_intent(question)
         if intent == "focused":
             return system, self.settings.followup_max_tokens, False

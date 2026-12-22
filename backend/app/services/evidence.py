@@ -123,6 +123,12 @@ class _EvidenceFormatter:
         prefix = f"Source {source}: {title}\n\n" if source_key not in self.sources else ""
         scope = meta.get("evidence_scope", "full_text")
         location = f"; page={page + 1}" if isinstance(page, int) else ""
+        if meta.get("ocr"):
+            location += "; extracted by OCR (possible transcription errors)"
+        if meta.get("embedded_image"):
+            location += "; embedded image"
+        if meta.get("block_type") == "table":
+            location += "; table"
         return f"{prefix}[{evidence_id}] document={source}{location}; scope={scope}\n{doc.page_content}", citation, source_key
 
 

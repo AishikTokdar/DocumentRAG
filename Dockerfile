@@ -26,6 +26,8 @@ COPY --from=frontend-builder /app/frontend/dist /app/static
 
 RUN mkdir -p faiss_index/sessions .cache/huggingface && groupadd --system --gid 10001 appgroup && useradd --system --uid 10001 --gid appgroup --home-dir /app appuser && chown -R appuser:appgroup /app
 USER appuser
+ENV HOME=/app
+RUN python -c "from liteparse import models; models.pull('ocria-nano@1.5.2')"
 
 EXPOSE 8000
 
