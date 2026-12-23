@@ -10,7 +10,7 @@ def profiles() -> dict[str, str]:
     space = re.sub(r"(?m)^pydantic[<>=!~][^\n]*$", "pydantic==2.12.5", api)
     space = re.sub(r"(?m)^torch[<>=!~][^\n]*$", "torch==2.13.0", space)
     # The hosted Gradio SDK installs Gradio and spaces itself.
-    local_gradio = space + "gradio[oauth,mcp]==6.33.0\nspaces==0.53.0\n"
+    local_gradio = space + "gradio[oauth,mcp]==6.34.0\nspaces==0.53.0\n"
     space += "pillow==13.0.0\n"
     local_gradio += "pillow==13.0.0\n"
     api_names = {re.split(r"[<>=!~\[\s]", line, maxsplit=1)[0] for line in api.splitlines()}

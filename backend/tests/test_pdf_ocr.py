@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import unittest
 from io import BytesIO
 from pathlib import Path
@@ -15,7 +17,7 @@ from app.services.chunking import embedding_tokenizer, split_documents
 from app.services.evidence import format_evidence
 from app.services.hybrid_retrieval import HybridIndex
 from app.services.llm_service import LLMService
-from app.services.pdf_extraction import _merge_page, extract_pdf_bytes
+from app.services.pdf_extraction import _merge_page, extract_pdf_bytes, prepare_space_ocr
 from app.services.pdf_processor import PDFProcessor
 
 MIXED = Path(__file__).parent / "fixtures" / "cedar-mixed.pdf"
@@ -30,6 +32,25 @@ def single_page(index):
 
 
 class OCRTests(unittest.TestCase):
+    @patch.dict(os.environ, {"SPACE_ID": "test/document"})
+    @patch("app.services.pdf_extraction.subprocess.run")
+    @patch("liteparse.models.list", return_value=[])
+    def test_space_ocr_startup(self, installed, run):
+        with patch.object(get_settings(), "pdf_ocr_enabled", False):
+            prepare_space_ocr()
+            installed.assert_not_called()
+        with patch.object(get_settings(), "pdf_ocr_enabled", True):
+            run.side_effect = subprocess.TimeoutExpired("pull", 180)
+            with self.assertLogs("app.services.pdf_extraction", level="WARNING"):
+                prepare_space_ocr()
+            run.assert_called_once()
+            self.assertIn("ocria-nano@1.5.2", run.call_args.args[0][-1])
+            cached = Mock(version="1.5.2", complete=True)
+            cached.name = "ocria-nano"
+            installed.return_value = [cached]
+            prepare_space_ocr()
+            run.assert_called_once()
+
     def test_missing_layout_text_preserves_native_and_adds_image(self):
         result = _merge_page(
             {"text": "Deposit 15", "ocr_lines": ["Deposit 15", "Reference AX30"]},

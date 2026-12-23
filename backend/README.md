@@ -4,7 +4,7 @@ emoji: 📄
 colorFrom: gray
 colorTo: yellow
 sdk: gradio
-sdk_version: 6.33.0
+sdk_version: 6.34.0
 python_version: "3.12"
 app_file: app.py
 pinned: false
@@ -23,6 +23,8 @@ python scripts/prepare_huggingface.py --output dist/huggingface
 Upload the generated folder’s contents to the Space root. Use a fresh output directory for each export. Spaces reads the SDK settings above and installs `requirements.txt` automatically. Gradio comes from `sdk_version`, and the builder supplies its own `spaces` package. Use `requirements-gradio.txt` for a local Gradio install.
 
 Set `GOOGLE_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY` in Space Secrets. Set `CORS_ORIGINS` to the exact origin of the separately hosted React frontend. The Space hostname is accepted automatically. After startup, open `/` for usage totals and provider status, `/health` for API health, and `/docs` for the API reference.
+
+On Hugging Face Spaces, the entrypoint checks the local OCR cache at startup and downloads OCRia Nano 1.5.2 if needed. Review the [model license](https://developers.llamaindex.ai/liteparse/guides/ocria-nano/#license) before deploying. Set the Space variable `PDF_OCR_ENABLED=false` to skip the download and use only selectable text. If the download fails, the API still starts and logs a warning. Restart the Space to retry.
 
 ## Models
 

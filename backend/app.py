@@ -19,6 +19,7 @@ except ImportError:
 import gradio as gr  # noqa: E402
 
 from app.main import app as fastapi_app  # noqa: E402
+from app.services.pdf_extraction import prepare_space_ocr  # noqa: E402
 
 @spaces.GPU
 def backend_status(value: str = "") -> str:
@@ -36,6 +37,7 @@ app = gr.mount_gradio_app(fastapi_app, demo, path="/", ssr_mode=False)
 
 if __name__ == "__main__":
     import uvicorn
+    prepare_space_ocr()
     try:
         import spaces.zero as spaces_zero
         startup = getattr(spaces_zero, "startup", None)

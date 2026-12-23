@@ -61,7 +61,7 @@ def _blocks(text: str, image_lines):
     if image_lines:
         boundaries.update(m.end() for m in re.finditer(r"\n{2,}", text))
     offsets = sorted(boundaries)
-    pending = []
+    pending: list[str] = []
     previous = False
     for start, end in zip(offsets, offsets[1:], strict=False):
         part = text[start:end].strip()
@@ -95,7 +95,7 @@ def _table_parts(text: str, budget: int, splitter):
     if remaining < min(8, budget):
         yield from splitter.split_text(text)
         return
-    rows = []
+    rows: list[str] = []
     used = 0
     for row in lines[2:]:
         cost = size(row)
@@ -119,7 +119,7 @@ def split_documents(
     if not documents:
         return []
     splitter = document_splitter(chunk_size, overlap)
-    chunks = []
+    chunks: list[Document] = []
     for doc in documents:
         base = dict(doc.metadata)
         image_lines = base.pop("image_lines", ())

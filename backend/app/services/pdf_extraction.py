@@ -1,6 +1,7 @@
 """Enforce a wall-clock timeout around native PDF parsing, including individual pages."""
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -10,6 +11,26 @@ from collections import Counter
 from pathlib import Path
 
 from ..config import get_settings
+
+
+def prepare_space_ocr() -> None:
+    if not os.getenv("SPACE_ID") or not get_settings().pdf_ocr_enabled:
+        return
+    try:
+        from liteparse import models
+
+        if any(m.name == "ocria-nano" and m.version == "1.5.2" and m.complete for m in models.list()):
+            return
+        subprocess.run(
+            [sys.executable, "-c", "from liteparse import models; models.pull('ocria-nano@1.5.2')"],
+            timeout=180,
+            check=True,
+        )
+    except (ImportError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        logging.getLogger(__name__).warning(
+            "Space OCR setup failed (%s). Native PDF extraction remains available.",
+            type(exc).__name__,
+        )
 
 
 def _run_worker(

@@ -52,9 +52,21 @@ jobs:
       - name: Verify direct Gradio upload entrypoint
         run: |
           pip install --no-deps 'torch==2.13.0' --index-url https://download.pytorch.org/whl/cpu
-          pip install -r dist/huggingface/requirements.txt 'torch<=2.13.0' 'gradio[oauth,mcp]==6.33.0' 'uvicorn>=0.14.0' 'websockets>=10.4' 'spaces==0.52.1' requests
+          pip install -r dist/huggingface/requirements.txt 'torch<=2.13.0' 'gradio[oauth,mcp]==6.34.0' 'uvicorn>=0.14.0' 'websockets>=10.4' 'spaces==0.52.1' requests
           python -B scripts/check_backend.py
-          python -m pip_audit --local
+          cd dist/huggingface
+          GRADIO_ANALYTICS_ENABLED=False python -B - <<'PY'
+          import runpy
+          from fastapi.testclient import TestClient
+
+          space = runpy.run_path("app.py")
+          with TestClient(space["app"]) as client:
+              response = client.get("/health")
+              response.raise_for_status()
+              assert response.json()["status"] == "healthy"
+          PY
+          cd ../..
+          python scripts/audit_dependencies.py --local
   frontend-folder:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -89,4 +101,7 @@ jobs:
           docker compose --env-file backend/.env up -d
           trap 'docker compose --env-file backend/.env logs; docker compose --env-file backend/.env down' EXIT
           docker compose --env-file backend/.env exec -T frontend nginx -t
-          curl --retry 20 --retry-connrefused --retry-delay 2 -fsS http://localhost:5173/health
+          curl --fail --show-error --silent --retry 20 --retry-all-errors \
+            --retry-delay 2 --retry-max-time 45 --connect-timeout 2 --max-time 5 \
+            --output "$RUNNER_TEMP/health.json" http://127.0.0.1:5173/health
+          jq -e '.status == "healthy"' "$RUNNER_TEMP/health.json"
